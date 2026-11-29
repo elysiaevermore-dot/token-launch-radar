@@ -35,7 +35,55 @@
   function impliedOf(row) {
     return Math.max(1, Math.round(row.tvl_usd * row.category_multiple * row.growth_multiplier * row.maturity_multiplier * row.breadth_multiplier));
   }
+  // Implied value per $1M of TVL: how much launch value each million of locked
+  // capital carries. A small protocol with a strong multiple can outrank a giant
+  // on density even where its absolute implied value is lower.
+  function perMillionTvl(row) {
+    if (!row.tvl_usd || row.tvl_usd <= 0) return 0;
+    return (row.implied_value_usd * 1e6) / row.tvl_usd;
+  }
+  function fmtDensity(row) {
+    var d = perMillionTvl(row);
+    if (!isFinite(d)) return 'n/a';
+    return '$' + d.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' / $1M';
+  }
 
+  function csvCell(value) {
+    var text = value === null || value === undefined ? '' : String(value);
+    return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+  // Download the board exactly as filtered and sorted right now: every matching
+  // row, not just the visible page, with the density column the table sorts by.
+  function exportCsv() {
+    var header = ['rank', 'protocol', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'age_days', 'category_multiple', 'implied_value_usd', 'implied_per_1m_tvl_usd', 'watchlist', 'token'];
+    var lines = [header.join(',')];
+    sortedRows(rows()).forEach(function (r) {
+      lines.push([
+        r.rank,
+        r.name,
+        r.slug,
+        r.category,
+        (r.chains || []).join(';'),
+        r.tvl_usd,
+        r.change_7d === null ? '' : r.change_7d,
+        r.age_days === null ? '' : r.age_days,
+        r.category_multiple,
+        r.implied_value_usd,
+        Math.round(perMillionTvl(r)),
+        WATCH[r.slug] ? 'yes' : 'no',
+        'no token'
+      ].map(csvCell).join(','));
+    });
+    var blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'token-radar-board-' + state.tab + '.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
   function el(tag, attrs) {
     var node = document.createElement(tag);
     if (attrs) {
@@ -178,6 +226,7 @@
       else if (key === 'growth') { av = a.change_7d === null ? -Infinity : a.change_7d; bv = b.change_7d === null ? -Infinity : b.change_7d; }
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'multiple') { av = a.category_multiple; bv = b.category_multiple; }
+      else if (key === 'density') { av = perMillionTvl(a); bv = perMillionTvl(b); }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -287,6 +336,7 @@
         el('td', { class: 'num ' + growthClass, text: growth }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
         el('td', { class: 'num', text: r.category_multiple.toFixed(2) + 'x' }),
+        el('td', { class: 'num', text: fmtDensity(r) }),
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
@@ -313,6 +363,7 @@
             sortHeader('growth', '7d'),
             sortHeader('age', 'Age'),
             sortHeader('multiple', 'Multiple'),
+            sortHeader('density', 'Implied / $1M TVL'),
             sortHeader('implied', 'Implied value'),
             el('th', { scope: 'col', text: 'Token' })
           )),
@@ -365,6 +416,7 @@
         'implied = round( tvl_usd x category_multiple x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (0.92 + 0.08 x min(chains, 5) / 5) )'
       ),
       el('p', { class: 'sub', text: 'The category multiple is calibrated from the snapshot itself: the median market-cap-to-TVL ratio of the live-token protocols in that category, shrunk toward the global median of ' + DATA.global_median_multiple + 'x with weight ' + m.shrink_weight + ', the raw median capped at ' + m.raw_median_cap + 'x and the used multiple at ' + m.multiple_cap + 'x. One live prediction market sits at a ratio of 400, which is why the cap exists. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Wrapped, staked and bridged products are left out of the board entirely, by the same rule that drew the watchlist.' }),
+      el('p', { class: 'sub', text: 'The board also sorts by implied value per $1M of TVL: the density column divides each row\u2019s implied value by its TVL in millions, so capital efficiency reads the same for giants and small protocols alike.' }),
       el('h3', { text: 'Calibration, from the live-token protocols in this snapshot' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'calib' },
@@ -404,6 +456,7 @@
         el('div', null, el('span', { text: 'Age with no token' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Chain breadth multiplier' }), el('b', { class: 'num', text: String(row.breadth_multiplier) })),
+        el('div', null, el('span', { text: 'Implied per $1M TVL' }), el('b', { class: 'num', text: fmtDensity(row) })),
         el('div', { class: 'total' }, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price, and not a prediction that a token launches.' })
@@ -447,10 +500,13 @@
     ));
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
+    if (exportBtn) exportBtn.disabled = state.tab === 'live';
     if (!dialog.isConnected) app.appendChild(dialog);
     if (state.selected) openDetail(state.selected);
   }
 
+  var exportBtn = document.getElementById('export-csv');
+  if (exportBtn) exportBtn.addEventListener('click', exportCsv);
   readHash();
   render();
   window.addEventListener('keydown', function (e) {

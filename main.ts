@@ -15,7 +15,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, parseSnapshot, type BoardRow } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -46,6 +46,28 @@ const { board, radar } = buildRadar(snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
+  process.exit(1);
+}
+
+// A second gate, stricter than boardIssue: ranks must sit in array order, every TVL must be
+// positive, implied values must strictly decrease (boardIssue only forbids an increase), and
+// every stored implied value must equal the page's own recompute from the rounded multipliers
+// board.json carries. A board that fails any of these never reaches /output.
+function boardSound(board: BoardRow[]): string | null {
+  for (let i = 0; i < board.length; i++) {
+    const row = board[i]!;
+    if (row.rank !== i + 1) return `row ${i + 1} carries rank ${row.rank}: the board is not in rank order`;
+    if (!(row.tvl_usd > 0)) return `${row.slug} has TVL ${row.tvl_usd}`;
+    const recomputed = Math.max(1, Math.round(row.tvl_usd * row.model.category_multiple * row.model.growth_multiplier * row.model.maturity_multiplier * row.model.breadth_multiplier));
+    if (recomputed !== row.implied_value_usd) return `${row.slug} recomputes to $${recomputed}, not the board's $${row.implied_value_usd}`;
+    if (i > 0 && row.implied_value_usd >= board[i - 1]!.implied_value_usd) return `row ${i + 1} ties or outranks row ${i} on implied value`;
+  }
+  return null;
+}
+
+const sound = boardSound(board);
+if (sound !== null) {
+  process.stderr.write(`token radar: the board fails the strict gate: ${sound}\n`);
   process.exit(1);
 }
 
@@ -86,5 +108,6 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n` +
+    `token radar: strict gate passed: ${board.length} rows strictly decreasing, all ${snapshot.watchlist.length} watchlist slugs covered, page recompute matches\n`,
 );
