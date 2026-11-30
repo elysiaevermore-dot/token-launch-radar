@@ -147,3 +147,15 @@ tbody tr[data-selected="true"] { background: #1a2f26; }
 .button.export { border-color: var(--accent-dim); color: var(--accent); background: transparent; }
 .button.export:hover { background: var(--panel); color: var(--ink); }
 .button.export:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The integrity strip: one line of checks above the lede, each item a fact
+   with its number in mono. An item that flags an estimate reads amber. */
+.strip {
+  display: flex; flex-wrap: wrap; gap: var(--step-2) var(--step-5);
+  margin-top: var(--step-4); padding: var(--step-3) var(--step-4);
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  color: var(--muted); font-size: 13px;
+}
+.strip b { color: var(--ink); font-family: var(--font-num); font-weight: 500; }
+.strip .flag { color: var(--amber); }
+.strip .flag b { color: var(--amber); }

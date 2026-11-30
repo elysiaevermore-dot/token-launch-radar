@@ -7,6 +7,20 @@
 
   var DATA = window.RADAR;
   if (!DATA) return;
+  // The build-time second opinion main.ts appends to data.js: the held-out
+  // check of the calibration and each row's odds against its live peers. The
+  // board itself never carries them, so a missing bundle changes nothing but
+  // the extra columns — the page still renders.
+  var EXTRA = window.RADAR_EXTRA || { odds: {}, odds_peers: {}, validation: null, total_protocols: 0, live_peer_count: 0 };
+  function oddsOf(row) {
+    var o = EXTRA.odds || {};
+    return typeof o[row.slug] === 'number' ? o[row.slug] : null;
+  }
+  function fmtOdds(row) {
+    var o = oddsOf(row);
+    if (o === null || !isFinite(o)) return 'n/a';
+    return Math.round(o * 100) + '%';
+  }
   var app = document.getElementById('board');
   var PAGE_SIZE = 25;
   var state = { q: '', category: 'all', chain: 'all', tab: 'board', sort: 'implied', dir: -1, selected: null, page: 1 };
@@ -55,7 +69,7 @@
   // Download the board exactly as filtered and sorted right now: every matching
   // row, not just the visible page, with the density column the table sorts by.
   function exportCsv() {
-    var header = ['rank', 'protocol', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'age_days', 'category_multiple', 'implied_value_usd', 'implied_per_1m_tvl_usd', 'watchlist', 'token'];
+    var header = ['rank', 'protocol', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'age_days', 'category_multiple', 'implied_value_usd', 'implied_per_1m_tvl_usd', 'peer_odds_pct', 'farm_net_per_hour_usd', 'watchlist', 'token'];
     var lines = [header.join(',')];
     sortedRows(rows()).forEach(function (r) {
       lines.push([
@@ -70,6 +84,8 @@
         r.category_multiple,
         r.implied_value_usd,
         Math.round(perMillionTvl(r)),
+        oddsOf(r) === null ? '' : Math.round(oddsOf(r) * 100),
+        Math.round(farmVerdict(r).netPerHour * 100) / 100,
         WATCH[r.slug] ? 'yes' : 'no',
         'no token'
       ].map(csvCell).join(','));
@@ -179,6 +195,48 @@
     ].map(stepText);
   }
 
+  // A farm plan's verdict, from the plan's own cost rules and two stated
+  // assumptions, both printed beside the verdict so a reader can redo it:
+  // gas is the plan's own per-chain gas, once to enter, once to leave, once
+  // to claim, plus the weekly actions over the hold; locked capital is
+  // charged 5% a year of forgone yield while it sits in the position; the
+  // reward is a stated $100 airdrop scenario, not a forecast — the page also
+  // prints the airdrop that would break even, so the verdict reads without
+  // the scenario too.
+  var SCENARIO_AIRDROP_USD = 100;
+  var FORGONE_YIELD_YEARLY = 0.05;
+  function gasUsdFor(chain) {
+    if (chain === 'Ethereum') return 10;
+    if (chain === 'Bitcoin') return 3;
+    return 1;
+  }
+  function farmVerdict(row) {
+    var chain = chainOf(row);
+    var capital = capitalFor(row);
+    var hold = holdDaysFor(row.age_days);
+    var weeks = hold / 7;
+    var gas = gasUsdFor(chain);
+    var totalGas = 3 + gas + Math.max(2, Math.round(capital / 25)) + 2 * weeks + 2 + gas;
+    var forgone = capital * (hold / 365) * FORGONE_YIELD_YEARLY;
+    var totalCost = totalGas + forgone;
+    var activeMinutes = 45 + 10 * weeks;
+    var activeHours = activeMinutes / 60;
+    var netPerHour = (SCENARIO_AIRDROP_USD - totalCost) / activeHours;
+    return {
+      totalGas: totalGas,
+      forgone: forgone,
+      totalCost: totalCost,
+      activeHours: activeHours,
+      breakEven: totalCost,
+      netPerHour: netPerHour
+    };
+  }
+  function fmtFarmNet(row) {
+    var v = farmVerdict(row);
+    if (!isFinite(v.netPerHour)) return 'n/a';
+    return (v.netPerHour >= 0 ? '+' : '') + '$' + Math.abs(v.netPerHour).toFixed(0) + '/h';
+  }
+
   function readHash() {
     var hash = window.location.hash.replace(/^#/, '');
     if (!hash) return;
@@ -227,6 +285,8 @@
       else if (key === 'age') { av = a.age_days === null ? Infinity : a.age_days; bv = b.age_days === null ? Infinity : b.age_days; }
       else if (key === 'multiple') { av = a.category_multiple; bv = b.category_multiple; }
       else if (key === 'density') { av = perMillionTvl(a); bv = perMillionTvl(b); }
+      else if (key === 'odds') { av = oddsOf(a) === null ? -1 : oddsOf(a); bv = oddsOf(b) === null ? -1 : oddsOf(b); }
+      else if (key === 'farmnet') { av = farmVerdict(a).netPerHour; bv = farmVerdict(b).netPerHour; }
       else { av = a.implied_value_usd; bv = b.implied_value_usd; }
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
@@ -337,6 +397,8 @@
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
         el('td', { class: 'num', text: r.category_multiple.toFixed(2) + 'x' }),
         el('td', { class: 'num', text: fmtDensity(r) }),
+        el('td', { class: 'num', text: fmtOdds(r) }),
+        el('td', { class: 'num', text: fmtFarmNet(r) }),
         el('td', null, el('div', { class: 'implied' },
           el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + Math.max(3, Math.round((r.implied_value_usd / max) * 100)) + '%' })),
           el('span', { class: 'num', text: fmtUsd(r.implied_value_usd) })
@@ -364,6 +426,8 @@
             sortHeader('age', 'Age'),
             sortHeader('multiple', 'Multiple'),
             sortHeader('density', 'Implied / $1M TVL'),
+            sortHeader('odds', 'Peer odds'),
+            sortHeader('farmnet', 'Farm net / h'),
             sortHeader('implied', 'Implied value'),
             el('th', { scope: 'col', text: 'Token' })
           )),
@@ -397,6 +461,20 @@
     );
   }
 
+  // The held-out check, in the model panel where the calibration lives: the
+  // live peers are split in two by slug, the multiples are fitted on one half
+  // alone, and the other half is predicted from TVL alone. The median error
+  // and the log-scale correlation say how much the calibration itself can be
+  // trusted — a diagnostic of the instrument, never a change to a board value.
+  function validationBlock() {
+    var v = EXTRA.validation;
+    if (!v) return el('p', { class: 'sub', text: 'Held-out check: not run with this build.' });
+    return el('div', null,
+      el('h3', { text: 'Held-out check of the calibration' }),
+      el('p', { class: 'sub', text: 'The ' + v.live_n + ' live-token protocols were split in two by slug. Multiples were fitted on ' + v.fit_n + ' of them and used to predict the market caps of the other ' + v.eval_n + ' from TVL alone. Median absolute error ' + v.median_abs_pct_error + '% — half the predictions land within that of the real market cap — and a log-scale correlation of ' + v.log_correlation + ' between predicted and actual caps. The board keeps the multiples fitted on all ' + v.live_n + ' live peers; this check only reports how well that fitting procedure holds up on protocols it has not seen.' })
+    );
+  }
+
   function modelPanel() {
     var m = DATA.model;
     var calib = (DATA.calibration || []).filter(function (c) { return c.live_n >= 2; }).sort(function (a, b) { return b.live_n - a.live_n; }).slice(0, 12);
@@ -417,6 +495,8 @@
       ),
       el('p', { class: 'sub', text: 'The category multiple is calibrated from the snapshot itself: the median market-cap-to-TVL ratio of the live-token protocols in that category, shrunk toward the global median of ' + DATA.global_median_multiple + 'x with weight ' + m.shrink_weight + ', the raw median capped at ' + m.raw_median_cap + 'x and the used multiple at ' + m.multiple_cap + 'x. One live prediction market sits at a ratio of 400, which is why the cap exists. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Wrapped, staked and bridged products are left out of the board entirely, by the same rule that drew the watchlist.' }),
       el('p', { class: 'sub', text: 'The board also sorts by implied value per $1M of TVL: the density column divides each row\u2019s implied value by its TVL in millions, so capital efficiency reads the same for giants and small protocols alike.' }),
+      el('p', { class: 'sub', text: 'Peer odds rank each row against the live tokens in its own category: the share of those peers whose market-cap-to-TVL ratio sits below the row\u2019s implied ratio, so a row at 80% beats four in five of its live peers. A category with fewer than three live peers is ranked against every live token instead.' }),
+      validationBlock(),
       el('h3', { text: 'Calibration, from the live-token protocols in this snapshot' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'calib' },
@@ -429,6 +509,23 @@
 
   var dialog = el('dialog', { class: 'detail', id: 'detail', 'aria-labelledby': 'detail-title' });
   dialog.addEventListener('close', function () { state.selected = null; writeHash(); });
+
+  // The farm verdict, as three numbers and the assumptions behind them: what
+  // the plan costs in gas and forgone yield, what it nets per hour of active
+  // work at a stated $100 airdrop, and the airdrop that would break even.
+  // The $100 is a scenario, printed as one, not a forecast of any airdrop.
+  function verdictLines(row) {
+    var v = farmVerdict(row);
+    var sign = v.netPerHour >= 0 ? '+' : '';
+    return el('div', { class: 'equation' },
+      el('div', null, el('span', { text: 'Gas for the whole plan' }), el('b', { class: 'num', text: '$' + v.totalGas.toFixed(2) })),
+      el('div', null, el('span', { text: 'Forgone yield on locked capital (5% / yr)' }), el('b', { class: 'num', text: '$' + v.forgone.toFixed(2) })),
+      el('div', null, el('span', { text: 'Total cost before any reward' }), el('b', { class: 'num', text: '$' + v.totalCost.toFixed(2) })),
+      el('div', null, el('span', { text: 'Active time the plan asks for' }), el('b', { class: 'num', text: v.activeHours.toFixed(1) + ' h' })),
+      el('div', { class: 'total' }, el('span', { text: 'Net per active hour at a $100 airdrop' }), el('b', { class: 'num', text: sign + '$' + Math.abs(v.netPerHour).toFixed(2) + ' / h' })),
+      el('div', null, el('span', { text: 'Airdrop that breaks even' }), el('b', { class: 'num', text: '$' + v.breakEven.toFixed(2) }))
+    );
+  }
 
   function openDetail(slug) {
     var row = DATA.rows.filter(function (r) { return r.slug === slug; })[0];
@@ -457,9 +554,15 @@
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Chain breadth multiplier' }), el('b', { class: 'num', text: String(row.breadth_multiplier) })),
         el('div', null, el('span', { text: 'Implied per $1M TVL' }), el('b', { class: 'num', text: fmtDensity(row) })),
+        el('div', null, el('span', { text: 'Peer odds (beats its live peers)' }), el('b', { class: 'num', text: fmtOdds(row) + (EXTRA.odds_peers && EXTRA.odds_peers[row.slug] ? ' of ' + EXTRA.odds_peers[row.slug] + ' peers' : '') })),
         el('div', { class: 'total' }, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price, and not a prediction that a token launches.' })
+    ));
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Farm verdict' }),
+      verdictLines(row),
+      el('p', { class: 'sub', text: 'The $100 airdrop is a stated scenario, not a forecast; gas is the plan\u2019s own per-chain gas and locked capital is charged 5% a year of forgone yield.' })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
@@ -486,10 +589,33 @@
     }
   }
 
+  // The integrity strip: everything a reader needs to trust the board before
+  // reading it — the frozen snapshot, how many protocols it accounts for, the
+  // watchlist coverage, the held-out check of the calibration, and how many
+  // rows lean on an estimate (an unlisted age falls back to 365 days, a
+  // missing 7-day change to no growth). A strip that hides an estimate would
+  // be a prettier lie.
+  function integrityStrip() {
+    var v = EXTRA.validation;
+    var unknownAge = DATA.rows.filter(function (r) { return r.age_days === null; }).length;
+    var noChange = DATA.rows.filter(function (r) { return r.change_7d === null; }).length;
+    var items = [
+      el('span', null, 'Snapshot ', el('b', { text: DATA.as_of })),
+      el('span', null, el('b', { text: String(EXTRA.total_protocols || DATA.board_size + DATA.live_size) }), ' protocols accounted for'),
+      el('span', null, el('b', { text: String(DATA.board_size) }), ' rows · ', el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size }), ' watchlist slugs'),
+      el('span', null, el('b', { text: String(EXTRA.live_peer_count || DATA.live_size) }), ' live peers calibrate the multiples')
+    ];
+    if (v) items.push(el('span', null, 'Held-out check: median error ', el('b', { text: v.median_abs_pct_error + '%' }), ' · log r = ', el('b', { text: String(v.log_correlation) }), ' over ', el('b', { text: String(v.eval_n) }), ' live tokens'));
+    else items.push(el('span', null, 'Held-out check: ', el('b', { text: 'not run' })));
+    items.push(el('span', { class: (unknownAge + noChange) > 0 ? 'flag' : '' }, 'Estimated inputs: ', el('b', { text: String(unknownAge) }), ' rows use the 365-day age fallback · ', el('b', { text: String(noChange) }), ' rows have no 7-day change'));
+    return el('section', { class: 'strip', 'aria-label': 'Data integrity' }, items);
+  }
+
   function render() {
     app.textContent = '';
     var shell = el('div', { class: 'shell' });
     shell.appendChild(header());
+    shell.appendChild(integrityStrip());
     shell.appendChild(lede());
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'live' ? liveTable() : boardTable());
