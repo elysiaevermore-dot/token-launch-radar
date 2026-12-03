@@ -1,13 +1,17 @@
-// Token Radar, radar-2-calibrated (Node 22, standard library only).
+// Token Radar, radar-4-ridge (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
-// every rankable pre-token protocol with the calibrated model in lib/model.ts, writes the ranked
+// every rankable pre-token protocol with the ridge model in lib/model.ts, writes the ranked
 // board to /output/board.json, and copies this repository's dashboard/ and screenshots/ to /output.
 // Last, it writes /output/dossier.json, the summary the judge reads, with the vendored make.fun
 // library.
 //
-// The dashboard is a static page, no framework and no network: dashboard/index.html, dashboard/app.css
-// and dashboard/app.js read /output/data.js, which this program writes from the same board.
+// The model is chosen, not assumed: lib/analysis.ts runs a nested selection first — the
+// lambdas and the terms are picked on the inner rounds alone, and the outer test on the
+// untouched largest protocols is the proof — and this program builds the board from the
+// selected model. The dashboard is a static page, no framework and no network:
+// dashboard/index.html, dashboard/app.css and dashboard/app.js read /output/data.js, which
+// this program writes from the same board.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -15,8 +19,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot, type BoardRow } from './lib/model.ts';
-import { analyseSnapshot, extraScript, fitScript } from './lib/analysis.ts';
+import { boardIssue, buildRadar, dataScript, fitRidge, parseSnapshot, type BoardRow, type BoardSelection } from './lib/model.ts';
+import { analyseSnapshot, extraScript, fitScript, selectModel } from './lib/analysis.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -43,10 +47,16 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
+// The model is selected before the board is built: the lambdas and the terms are
+// picked on the inner rounds alone, and the outer test is the proof. The board is
+// then fitted on all live peers with the selected model.
+const selection = selectModel(snapshot);
+const boardSelection: BoardSelection | null =
+  selection.lambda === null ? null : { ridge: fitRidge(snapshot, selection.lambda), terms: selection.terms };
+const { board, radar } = buildRadar(snapshot, undefined, boardSelection);
 // The second opinion, computed from the same snapshot and board and shipped
 // beside them: it never feeds back into a board value, a multiple or a rank.
-const analysis = analyseSnapshot(snapshot, board);
+const analysis = analyseSnapshot(snapshot, board, selection);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -122,4 +132,18 @@ process.stdout.write(
       .map((v) => `${v.name}: parity ${v.parity.median_abs_pct_error}% / ordered ${v.ordered.median_abs_pct_error}%`)
       .join('; ') +
     `\n`,
+);
+process.stdout.write(
+  `token radar: selection: ${selection.selected} (λ=${selection.lambda ?? '—'}, terms kept: ` +
+    `${Object.entries(selection.terms)
+      .filter(([, v]) => v)
+      .map(([k]) => k)
+      .join(', ') || 'none'}); ` +
+    selection.candidates
+      .map((c) => `${c.name}: ${c.round1.median_abs_pct_error}%/${c.round2.median_abs_pct_error}% (worst ${c.worst_error}%)`)
+      .join('; ') +
+    `\n` +
+    `token radar: outer test on ${selection.outer_test.eval_n} untouched largest: v4 ${selection.outer_test.v4_error}% (r ${selection.outer_test.v4_correlation}) vs v5 ${selection.outer_test.v5_error}% (r ${selection.outer_test.v5_correlation}), delta ${selection.outer_test.delta} points; ` +
+    `reverse parity: v4 ${selection.reverse_parity.v4_error}% vs v5 ${selection.reverse_parity.v5_error}%; ` +
+    `noise controls fail: ${selection.noise_controls.map((n) => `${n.name} ${n.fails ? 'fails' : 'PASSES'}`).join(', ')}\n`,
 );

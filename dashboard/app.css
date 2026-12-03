@@ -148,6 +148,10 @@ tbody tr[data-selected="true"] { background: #1a2f26; }
 .detail h2 { margin-top: var(--step-1); }
 .detail .sub { margin-top: var(--step-1); }
 .detail-section { margin-top: var(--step-5); display: grid; gap: var(--step-3); }
+/* The start-here box: first step, expected cost and stop conditions, on the first screen. */
+.start-here { border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--step-4); background: var(--panel); }
+.start-here h3 { margin-top: 0; }
+.stops { margin: var(--step-2) 0 0; padding-left: 20px; display: grid; gap: 4px; }
 .equation { display: grid; gap: var(--step-2); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--step-3) var(--step-4); }
 .equation > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--step-3); }
 .equation span { color: var(--muted); font-size: 13px; }

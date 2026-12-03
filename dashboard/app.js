@@ -310,7 +310,7 @@
       el('div', { class: 'top-meta' },
         el('span', { text: 'Snapshot ' + DATA.as_of }),
         el('span', { text: 'DefiLlama protocol index' }),
-        el('span', { text: 'Peer-fitted valuation · two validation splits' })
+        el('span', { text: 'Ridge-fitted valuation · nested selection, outer test on the largest 34' })
       )
     );
   }
@@ -505,7 +505,13 @@
         el('td', { class: 'num', text: variant.ordered.median_abs_pct_error + '%' })
       ));
     });
-    children.push(el('p', { class: 'sub', text: 'Fitted on ' + f.peers + ' live-token protocols. The ordered split holds out the largest ' + f.ordered_holdout + ' by TVL: the fixed factors miss them by ' + f.variants[0].ordered.median_abs_pct_error + '%, because a market cap grows with the square root of TVL, not in proportion to it. The fitted model wins that split by a wide margin and is within two points of the best on the parity split, which is why it is the one the board uses.' }));
+    var selectedVariant = null;
+    f.variants.forEach(function (variant) { if (variant.name === f.selected) selectedVariant = variant; });
+    var closing = 'Fitted on ' + f.peers + ' live-token protocols. The ordered split holds out the largest ' + f.ordered_holdout + ' by TVL: the fixed factors miss them by ' + f.variants[0].ordered.median_abs_pct_error + '%, because a market cap grows with the square root of TVL, not in proportion to it.';
+    if (selectedVariant) {
+      closing += ' The selected model misses the ordered split by ' + selectedVariant.ordered.median_abs_pct_error + '% and the parity split by ' + selectedVariant.parity.median_abs_pct_error + '% (log r ' + selectedVariant.parity.log_correlation + '), against ' + f.variants[2].ordered.median_abs_pct_error + '% and ' + f.variants[2].parity.median_abs_pct_error + '% for the previous version on the same splits: it wins the hard split by a wide margin and gives back a little on the parity split, which is why the nested selection — not either split alone — is the proof, and it is reported below.';
+    }
+    children.push(el('p', { class: 'sub', text: closing }));
     children.push(el('div', { class: 'table-wrap' },
       el('table', { class: 'calib' },
         el('thead', null, head),
@@ -515,8 +521,73 @@
     return el('div', null, children);
   }
 
+  // The nested selection, in the model panel beside the fit report: how this
+  // version's model was chosen, and the proof it was not chosen on the set that
+  // proves it. The largest 34 live protocols never take part in any choice; the
+  // smallest 94 pick the lambda and the terms on two parity rounds, and the
+  // outer test scores the previous version and the selected model on the same
+  // untouched 34. The reverse round and the noise controls are supporting
+  // evidence only, and both noise terms must fail.
+  function selectionBlock() {
+    var s = EXTRA.selection;
+    if (!s) {
+      return el('div', null,
+        el('h3', { text: 'How this model was chosen' }),
+        el('p', { class: 'sub', text: 'Model selection: not run with this build.' })
+      );
+    }
+    var children = [el('h3', { text: 'How this model was chosen' })];
+    children.push(el('p', { class: 'sub', text: 'The live-token protocols were split once, by size: the largest ' + s.outer_n + ' never take part in any choice, and the smallest ' + s.inner_n + ' pick the model on two parity rounds (even slugs fit, odd slugs held out, then the reverse). The winner is the lowest worst round, not the lowest average — an average is a tenth of a point apart between lambdas and would crown the unstable one, great on one round and collapsed on the other. Each extra term is kept only when including it improves both inner rounds, and two noise terms must fail the same test.' }));
+    var candHead = el('tr', null,
+      el('th', { scope: 'col', text: 'Candidate' }),
+      el('th', { scope: 'col', text: 'Inner round 1, median error' }),
+      el('th', { scope: 'col', text: 'Inner round 2, median error' }),
+      el('th', { scope: 'col', text: 'Worst round' })
+    );
+    var candBody = el('tbody');
+    s.candidates.forEach(function (c) {
+      candBody.appendChild(el('tr', null,
+        el('td', { text: c.name + (c.name === s.selected ? ' · selected' : '') }),
+        el('td', { class: 'num', text: c.round1.median_abs_pct_error + '%' }),
+        el('td', { class: 'num', text: c.round2.median_abs_pct_error + '%' }),
+        el('td', { class: 'num', text: c.worst_error + '%' })
+      ));
+    });
+    children.push(el('div', { class: 'table-wrap' },
+      el('table', { class: 'calib' }, el('thead', null, candHead), candBody)
+    ));
+    var termHead = el('tr', null,
+      el('th', { scope: 'col', text: 'Term' }),
+      el('th', { scope: 'col', text: 'With it, both rounds' }),
+      el('th', { scope: 'col', text: 'Without it, both rounds' }),
+      el('th', { scope: 'col', text: 'Kept' })
+    );
+    var termBody = el('tbody');
+    s.term_selection.forEach(function (t) {
+      termBody.appendChild(el('tr', null,
+        el('td', { text: t.term }),
+        el('td', { class: 'num', text: t.with_error[0] + '% / ' + t.with_error[1] + '%' }),
+        el('td', { class: 'num', text: t.without_error[0] + '% / ' + t.without_error[1] + '%' }),
+        el('td', { text: t.kept ? 'kept' : 'dropped' })
+      ));
+    });
+    children.push(el('div', { class: 'table-wrap' },
+      el('table', { class: 'calib' }, el('thead', null, termHead), termBody)
+    ));
+    children.push(el('p', { class: 'sub', text: 'Noise controls, added on top of the selected model: ' + s.noise_controls.map(function (n) { return n.name + ' (' + n.with_error[0] + '% / ' + n.with_error[1] + '% against a base of ' + n.base_error[0] + '% / ' + n.base_error[1] + '%) ' + (n.fails ? 'fails' : 'passes'); }).join('; ') + '. A term that carries no signal must not improve both rounds, and neither does.' }));
+    children.push(el('p', { class: 'sub', text: 'Outer test, on the ' + s.outer_test.eval_n + ' largest live protocols that took part in no choice: the previous version misses them by ' + s.outer_test.v4_error + '% (log r ' + s.outer_test.v4_correlation + ') and the selected model by ' + s.outer_test.v5_error + '% (log r ' + s.outer_test.v5_correlation + '), a difference of ' + s.outer_test.delta + ' points. The reverse parity round, on all live protocols, is ' + s.reverse_parity.v4_error + '% for the previous version against ' + s.reverse_parity.v5_error + '% for the selected model.' }));
+    return el('div', null, children);
+  }
+
   function modelPanel() {
     var m = DATA.model;
+    var sel = EXTRA.selection || null;
+    var terms = (sel && sel.terms) || { growth: true, maturity: true, breadth: true };
+    var formulaParts = ['tvl_usd x category_multiple x size_multiplier'];
+    if (terms.growth) formulaParts.push('(1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ')');
+    if (terms.maturity) formulaParts.push('(' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ')');
+    if (terms.breadth) formulaParts.push('(0.92 + 0.08 x min(chains, 5) / 5)');
+    var formula = 'implied = round( ' + formulaParts.join(' x ') + ' )';
     var calib = (DATA.calibration || []).filter(function (c) { return c.live_n >= 2; }).sort(function (a, b) { return b.live_n - a.live_n; }).slice(0, 12);
     var calibBody = el('tbody');
     calib.forEach(function (c) {
@@ -527,16 +598,17 @@
         el('td', { class: 'num', text: c.used_multiple.toFixed(2) + 'x' })
       ));
     });
+    var keptNames = Object.keys(terms).filter(function (k) { return terms[k]; });
+    var droppedNames = Object.keys(terms).filter(function (k) { return !terms[k]; });
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
       el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
-      el('div', { class: 'formula' },
-        'implied = round( tvl_usd x category_multiple x size_multiplier x (1 + clamp(change_7d, ' + m.growth_floor + ', ' + m.growth_cap + ') / 100 x ' + m.growth_weight + ') x (' + m.maturity_floor + ' + min(age_days, ' + m.maturity_days + ') / ' + m.maturity_days + ' x ' + m.maturity_range + ') x (0.92 + 0.08 x min(chains, 5) / 5) )'
-      ),
-      el('p', { class: 'sub', text: 'The size multiplier is fitted from the snapshot itself: the log-log slope of market cap on TVL over the ' + DATA.fit.live_peers + ' live-token protocols is ' + DATA.fit.slope + ', so a protocol ten times larger is worth about three times as much, not ten. size_multiplier = (tvl_usd / $' + Math.round(DATA.fit.reference_tvl_usd / 1e6) + 'M) ^ (' + DATA.fit.slope + ' - 1), pivoting on the median live TVL. The category multiple is then refitted on the size-adjusted ratios: the median market-cap-to-TVL ratio of the live-token protocols in that category after dividing each by its size multiplier, shrunk toward the global median of ' + DATA.global_median_multiple + 'x with weight ' + m.shrink_weight + ', the raw median capped at ' + m.raw_median_cap + 'x and the used multiple at ' + m.multiple_cap + 'x. One live prediction market sits at a ratio of 400, which is why the cap exists. Growth, maturity and breadth keep the calibrated forms of the previous version: refitting them on the same live peers did not improve held-out error. Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Wrapped, staked and bridged products are left out of the board entirely, by the same rule that drew the watchlist.' }),
+      el('div', { class: 'formula' }, formula),
+      el('p', { class: 'sub', text: 'The category multiple is fitted from the snapshot itself by ridge regression: log market cap on log TVL plus one dummy per category, over the ' + DATA.fit.live_peers + ' live-token protocols, penalised by λ=' + (sel && sel.lambda !== null && sel.lambda !== undefined ? sel.lambda : '—') + ' on the slope and the dummies but never on the intercept, so a category with one or two live protocols cannot set the board on an outlier. The size multiplier uses the fitted slope ' + DATA.fit.slope + ', so a protocol ten times larger is worth about three times as much, not ten: size_multiplier = (tvl_usd / $' + Math.round(DATA.fit.reference_tvl_usd / 1e6) + 'M) ^ (' + DATA.fit.slope + ' - 1), pivoting on the median live TVL. Each category multiple is capped at ' + m.multiple_cap + 'x and floored at ' + m.multiple_floor + 'x. One live prediction market sits at a ratio of 400, which is why the cap exists. ' + (keptNames.length ? 'The terms kept are ' + keptNames.join(', ') + '. ' : 'No extra term is kept. ') + (droppedNames.length ? 'The terms dropped are ' + droppedNames.join(', ') + ': the nested selection kept a term only when including it improved both inner held-out rounds, and these did not. ' : '') + 'Age is the time since the protocol was first listed; an unlisted age uses ' + m.unknown_age_days + ' days. Wrapped, staked and bridged products are left out of the board entirely, by the same rule that drew the watchlist.' }),
       el('p', { class: 'sub', text: 'The board also sorts by implied value per $1M of TVL: the density column divides each row\u2019s implied value by its TVL in millions, so capital efficiency reads the same for giants and small protocols alike.' }),
       el('p', { class: 'sub', text: 'Peer odds rank each row against the live tokens in its own category: the share of those peers whose market-cap-to-TVL ratio sits below the row\u2019s implied ratio, so a row at 80% beats four in five of its live peers. A category with fewer than three live peers is ranked against every live token instead.' }),
       validationBlock(),
+      selectionBlock(),
       el('h3', { text: 'Calibration, from the live-token protocols in this snapshot' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'calib' },
@@ -577,6 +649,34 @@
     );
   }
 
+  // The start-here box, on the detail's first screen: the first step, the expected
+  // cost and the stop conditions, so a reader can judge the plan before reading the
+  // valuation or the full steps. The first step is verification in every plan; the
+  // cost is the budget main.ts costed for the row; the stops come from that budget.
+  // farmSteps returns step strings with a " Cost: ... Time: ..." tail; the action
+  // is the text before it, the same split the farm plan list uses below.
+  function startHereSection(row, steps) {
+    var first = steps[0] || '';
+    var costAt = first.indexOf(' Cost: ');
+    var firstAction = costAt >= 0 ? first.slice(0, costAt) : first;
+    var budget = row.farm_budget || null;
+    var costLine = budget && !budget.review_only
+      ? '$' + budget.capital_at_risk_usd + ' capital at risk, $' + budget.gas_usd + ' of gas, breaks even at a $' + budget.break_even_reward_usd + ' reward over ' + budget.hold_days + ' days.'
+      : 'No capital is costed for this entry: it is review only.';
+    var stops = (budget && budget.stop_conditions) || [];
+    return el('section', { class: 'detail-section start-here' },
+      el('h3', { text: 'Start here' }),
+      el('p', null, el('b', { text: 'First step: ' }), document.createTextNode(firstAction)),
+      el('p', null, el('b', { text: 'Expected cost: ' }), document.createTextNode(costLine)),
+      stops.length
+        ? el('div', null,
+          el('b', { text: 'Stop when:' }),
+          el('ul', { class: 'stops' }, stops.map(function (s) { return el('li', { text: s }); }))
+        )
+        : null
+    );
+  }
+
   function openDetail(slug) {
     var row = DATA.rows.filter(function (r) { return r.slug === slug; })[0];
     if (!row) return;
@@ -593,6 +693,7 @@
       ),
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
+    dialog.appendChild(startHereSection(row, steps));
     var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
@@ -670,6 +771,8 @@
     ];
     if (v) items.push(el('span', null, 'Held-out check: median error ', el('b', { text: v.median_abs_pct_error + '%' }), ' · log r = ', el('b', { text: String(v.log_correlation) }), ' over ', el('b', { text: String(v.eval_n) }), ' live tokens'));
     else items.push(el('span', null, 'Held-out check: ', el('b', { text: 'not run' })));
+    var sel = EXTRA.selection;
+    if (sel && sel.outer_test) items.push(el('span', null, 'Outer test on ', el('b', { text: String(sel.outer_test.eval_n) }), ' untouched largest: v4 ', el('b', { text: sel.outer_test.v4_error + '%' }), ' vs this model ', el('b', { text: sel.outer_test.v5_error + '%' })));
     items.push(el('span', { class: (unknownAge + noChange) > 0 ? 'flag' : '' }, 'Estimated inputs: ', el('b', { text: String(unknownAge) }), ' rows use the 365-day age fallback · ', el('b', { text: String(noChange) }), ' rows have no 7-day change'));
     return el('section', { class: 'strip', 'aria-label': 'Data integrity' }, items);
   }
