@@ -1,4 +1,4 @@
-/* Token Radar, radar-2-calibrated. One dark palette, two radii, two families; everything else
+/* Token Radar, radar-3-fitted. One dark palette, two radii, two families; everything else
    is spacing, a hairline and a type step. */
 :root {
   --canvas: #0b1210;
@@ -117,12 +117,30 @@ tbody tr[data-selected="true"] { background: #1a2f26; }
 .foot { margin-top: var(--step-5); color: var(--muted); font-size: 13px; display: grid; gap: var(--step-2); }
 
 .detail {
-  position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw); z-index: 10;
-  background: var(--surface); border-left: 1px solid var(--border); padding: var(--step-5);
+  width: min(1040px, 94vw); max-height: 90vh; z-index: 10; margin: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  padding: var(--step-5);
   overflow-y: auto; color: var(--ink);
 }
 .detail[hidden] { display: none; }
 .detail::backdrop { background: rgba(4, 8, 6, 0.6); }
+/* The detail view pairs the valuation with the farm verdict side by side,
+   and the farm plan runs full width below them. */
+.detail-cols { display: grid; grid-template-columns: 1fr 1fr; gap: var(--step-5); margin-top: var(--step-5); }
+.detail-cols .detail-section { margin-top: 0; }
+/* Three cost cards: what the plan risks, what it costs in gas, what breaks even. */
+.cost-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--step-3); }
+.cost-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-control); padding: var(--step-3) var(--step-4); display: grid; gap: 4px; }
+.cost-card span { color: var(--muted); font-size: 12px; }
+.cost-card b { font-family: var(--font-num); font-size: 18px; font-weight: 700; }
+/* A rank that moved since the previous version says where it stood. */
+.rank-delta { display: block; color: var(--muted); font-size: 11px; font-family: var(--font-body); }
+/* The live peers nearest the row by TVL, in the valuation range. */
+.peers { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+@media (max-width: 720px) {
+  .detail-cols { grid-template-columns: 1fr; }
+  .cost-cards { grid-template-columns: 1fr; }
+}
 .detail-head { display: flex; align-items: start; justify-content: space-between; gap: var(--step-4); }
 .detail-head > div { min-width: 0; }
 .detail-head .sub { overflow-wrap: anywhere; }

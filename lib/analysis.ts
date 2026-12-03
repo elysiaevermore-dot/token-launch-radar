@@ -1,22 +1,23 @@
-// The token radar's second opinion: a held-out check of the calibration, the odds
+// The token radar's second opinion: a held-out check of the fitted valuation, the odds
 // each row's implied value beats its category's live peers, and the counts the
 // dashboard's integrity strip prints. Everything here is diagnostic: it reads the
 // snapshot and the board the model already scored, and it never feeds back into a
 // board value, a multiple or a rank. The dashboard shows it; the board does not
 // depend on it.
 //
-// Held-out check: the live-token protocols (market cap above zero, TVL above
-// zero) are sorted by slug and split by parity — even positions fit, odd
-// positions are predicted. The multiples are fitted on the fit half alone with
-// the model's own calibrate(), then each held-out protocol's market cap is
-// predicted from its TVL and its category's fitted multiple (the calibration
-// table's rounded used multiple, the same number the dashboard prints; a
-// category the fit half never saw falls back to the fit half's global median,
-// the same fallback the model uses). Two numbers report the result: the median
-// absolute percentage error, and the Pearson correlation between predicted and
-// actual market caps on a log10 scale — log, because market caps span orders
-// of magnitude and a linear correlation would be set by the two largest
-// protocols alone.
+// Held-out check, two splits: the live-token protocols (market cap above zero, TVL above
+// zero) are split twice. First by slug parity — even positions fit, odd positions are
+// predicted — the same split the previous version reported, so the two versions compare.
+// Second by size — the smallest protocols fit, the largest 34 are predicted — the hard
+// test, because the size effect matters most where the held-out protocols are largest.
+// On each split the fitted procedure (log-log slope and size-adjusted category multiples
+// from the fit half alone) predicts each held-out protocol's market cap from its TVL and
+// its other multipliers. Two numbers report each result: the median absolute percentage
+// error, and the Pearson correlation between predicted and actual market caps on a log10
+// scale — log, because market caps span orders of magnitude and a linear correlation
+// would be set by the two largest protocols alone. The fit report also runs the same two
+// splits for the previous version's fixed factors and for the size-plus-sector fit alone,
+// so the dashboard can show what the fitting actually bought and on which split.
 //
 // Peer odds: for one board row, the share of live-token protocols in its own
 // category whose market-cap-to-TVL ratio sits below the row's implied ratio
@@ -26,7 +27,7 @@
 // such a row is ranked against every live token instead; the peer count the
 // odds rest on travels with the odds.
 
-import { calibrate, type BoardRow, type Snapshot, type SnapshotProtocol } from './model.ts';
+import { calibrate, calibrateFitted, fitSize, impliedValue, MODEL, sizeMultiplier, type BoardRow, type Snapshot, type SnapshotProtocol } from './model.ts';
 
 /** One live-token protocol, reduced to the ratio the calibration is built on. */
 export interface LivePeer {
@@ -54,6 +55,7 @@ export interface RadarAnalysis {
   total_protocols: number;
   live_peer_count: number;
   validation: HeldOutCheck;
+  fit_report: FitReport;
   odds: Record<string, number>;
   odds_peers: Record<string, number>;
 }
@@ -104,11 +106,11 @@ export function livePeers(snapshot: Snapshot): LivePeer[] {
 }
 
 /**
- * The held-out check: fit the calibration on the even-slug live protocols and
- * predict the odd-slug ones from TVL alone. The board's own multiples are
- * fitted on all live protocols and are untouched by this — the check only
- * reports how well the fitting procedure holds up on protocols it has not
- * seen.
+ * The held-out check for the submitted model: fit the fitted procedure on the even-slug
+ * live protocols and predict the odd-slug ones from TVL alone, with every multiplier the
+ * board itself uses. The board's own multiples are fitted on all live protocols and are
+ * untouched by this — the check only reports how well the fitting procedure holds up on
+ * protocols it has not seen.
  */
 export function heldOutValidation(snapshot: Snapshot): HeldOutCheck {
   const live = snapshot.protocols
@@ -122,27 +124,142 @@ export function heldOutValidation(snapshot: Snapshot): HeldOutCheck {
     else heldOut.push(p);
   });
   const fitSnapshot: Snapshot = { ...snapshot, protocols: fit };
-  const { globalMedian, table } = calibrate(fitSnapshot);
+  const fitSizeResult = fitSize(fitSnapshot);
+  const { globalMedian, table } = calibrateFitted(fitSnapshot, fitSizeResult);
   const multiples = new Map(table.map((c) => [c.category, c.used_multiple]));
   const errors: number[] = [];
   const logPredicted: number[] = [];
   const logActual: number[] = [];
   for (const p of heldOut) {
     const multiple = multiples.get(p.category ?? 'Uncategorised') ?? globalMedian;
-    const predicted = p.tvl_usd * multiple;
+    const size = sizeMultiplier(p.tvl_usd, fitSizeResult);
+    const { implied } = impliedValue(p, snapshot.as_of, multiple, MODEL, size);
     const actual = p.mcap_usd!;
-    errors.push(Math.abs(predicted - actual) / actual);
-    logPredicted.push(Math.log10(predicted));
+    errors.push(Math.abs(implied - actual) / actual);
+    logPredicted.push(Math.log10(implied));
     logActual.push(Math.log10(actual));
   }
   return {
-    method: 'fit on even slugs, evaluate on odd slugs, multiples from the calibration table',
+    method: 'fit the size slope and size-adjusted multiples on even slugs, evaluate on odd slugs, all multipliers the board uses',
     live_n: live.length,
     fit_n: fit.length,
     eval_n: heldOut.length,
     fit_global_median: Math.round(globalMedian * 10000) / 10000,
     median_abs_pct_error: Math.round(medianOf(errors) * 1000) / 10,
     log_correlation: Math.round(pearson(logPredicted, logActual) * 100) / 100,
+  };
+}
+
+/** One split's headline numbers for one variant. */
+export interface SplitResult {
+  fit_n: number;
+  eval_n: number;
+  median_abs_pct_error: number;
+  log_correlation: number;
+}
+
+/** One variant's two splits. */
+export interface FitVariant {
+  name: string;
+  parity: SplitResult;
+  ordered: SplitResult;
+}
+
+/** The fit report: every variant on both splits, so the dashboard shows what fitting bought. */
+export interface FitReport {
+  selected: string;
+  peers: number;
+  ordered_holdout: number;
+  variants: FitVariant[];
+}
+
+/** Predict one held-out protocol's market cap under one variant, from the fit half's fit. */
+function predictForVariant(
+  p: SnapshotProtocol,
+  asOf: string,
+  variant: 'fixed' | 'size' | 'full',
+  fitSnapshot: Snapshot,
+): number {
+  if (variant === 'fixed') {
+    const { globalMedian, table } = calibrate(fitSnapshot);
+    const multiples = new Map(table.map((c) => [c.category, c.used_multiple]));
+    const multiple = multiples.get(p.category ?? 'Uncategorised') ?? globalMedian;
+    return Math.max(1, p.tvl_usd * multiple);
+  }
+  const fitSizeResult = fitSize(fitSnapshot);
+  const { globalMedian, table } = calibrateFitted(fitSnapshot, fitSizeResult);
+  const multiples = new Map(table.map((c) => [c.category, c.used_multiple]));
+  const multiple = multiples.get(p.category ?? 'Uncategorised') ?? globalMedian;
+  const size = sizeMultiplier(p.tvl_usd, fitSizeResult);
+  if (variant === 'size') return Math.max(1, p.tvl_usd * multiple * size);
+  const { implied } = impliedValue(p, asOf, multiple, MODEL, size);
+  return implied;
+}
+
+/** Run one variant on one split and score it. */
+function runSplit(
+  live: SnapshotProtocol[],
+  fitHalf: SnapshotProtocol[],
+  heldOut: SnapshotProtocol[],
+  snapshot: Snapshot,
+  variant: 'fixed' | 'size' | 'full',
+): SplitResult {
+  const fitSnapshot: Snapshot = { ...snapshot, protocols: fitHalf };
+  const errors: number[] = [];
+  const logPredicted: number[] = [];
+  const logActual: number[] = [];
+  for (const p of heldOut) {
+    const predicted = predictForVariant(p, snapshot.as_of, variant, fitSnapshot);
+    const actual = p.mcap_usd!;
+    errors.push(Math.abs(predicted - actual) / actual);
+    logPredicted.push(Math.log10(predicted));
+    logActual.push(Math.log10(actual));
+  }
+  return {
+    fit_n: fitHalf.length,
+    eval_n: heldOut.length,
+    median_abs_pct_error: Math.round(medianOf(errors) * 1000) / 10,
+    log_correlation: Math.round(pearson(logPredicted, logActual) * 100) / 100,
+  };
+}
+
+/**
+ * The fit report: three variants — the previous version's fixed factors, the size-plus-sector
+ * fit alone, and the submitted model — each run on both splits. The parity split sorts by slug
+ * and takes even positions to fit; the ordered split sorts by TVL and fits the smallest
+ * protocols, holding out the largest 34.
+ */
+export function fitReport(snapshot: Snapshot): FitReport {
+  const live = snapshot.protocols
+    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .slice()
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const parityFit: SnapshotProtocol[] = [];
+  const parityHeld: SnapshotProtocol[] = [];
+  live.forEach((p, i) => {
+    if (i % 2 === 0) parityFit.push(p);
+    else parityHeld.push(p);
+  });
+  const byTvl = live.slice().sort((a, b) => a.tvl_usd - b.tvl_usd || (a.slug < b.slug ? -1 : 1));
+  const orderedHoldout = 34;
+  const orderedFit = byTvl.slice(0, byTvl.length - orderedHoldout);
+  const orderedHeld = byTvl.slice(byTvl.length - orderedHoldout);
+  const variants: FitVariant[] = (
+    [
+      ['v3 fixed factors', 'fixed'],
+      ['Fitted size + sector', 'size'],
+      ['Fitted size, sector, growth, age + breadth', 'full'],
+    ] as const
+  ).map(([name, variant]) => ({
+    name,
+    parity: runSplit(live, parityFit, parityHeld, snapshot, variant),
+    ordered: runSplit(live, orderedFit, orderedHeld, snapshot, variant),
+  }));
+  return {
+    selected: 'Fitted size, sector, growth, age + breadth',
+    peers: live.length,
+    ordered_holdout: orderedHoldout,
+    variants,
   };
 }
 
@@ -184,12 +301,14 @@ export function peerOdds(
 /** The whole second opinion, from the snapshot and the board it already scored. */
 export function analyseSnapshot(snapshot: Snapshot, board: BoardRow[]): RadarAnalysis {
   const validation = heldOutValidation(snapshot);
+  const fit_report = fitReport(snapshot);
   const { odds, odds_peers } = peerOdds(snapshot, board);
   return {
-    version: 'analysis-1',
+    version: 'analysis-2',
     total_protocols: snapshot.protocols.length,
     live_peer_count: validation.live_n,
     validation,
+    fit_report,
     odds,
     odds_peers,
   };
@@ -198,4 +317,9 @@ export function analyseSnapshot(snapshot: Snapshot, board: BoardRow[]): RadarAna
 /** The analysis as one script line, appended to data.js beside window.RADAR. */
 export function extraScript(analysis: RadarAnalysis): string {
   return `window.RADAR_EXTRA=${JSON.stringify(analysis)};\n`;
+}
+
+/** The fit report as one script line, so the dashboard can print the variant table. */
+export function fitScript(report: FitReport): string {
+  return `window.RADAR_FIT=${JSON.stringify(report)};\n`;
 }

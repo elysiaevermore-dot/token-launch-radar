@@ -9,18 +9,25 @@
 //
 // Implied value follows only from the snapshot's own figures. The one number no row carries is
 // what a token would be worth relative to the value locked in the protocol, so the model calibrates
-// that multiple from the snapshot itself: for every category, the median market-cap-to-TVL ratio of
-// the live-token protocols in that category, shrunk toward the global median so a category with one
-// or two live protocols cannot set the board on an outlier (one live prediction market sits at a
-// ratio of 400, which is why the raw median is capped at 1.0 before shrinking and the used multiple
-// at 0.60). Then:
+// that multiple from the snapshot itself. This version fits the multiple instead of taking it
+// fixed: a market cap grows roughly with the square root of TVL, not in proportion to it, so a
+// protocol ten times larger is worth about three times as much, not ten. The fit is done on the
+// snapshot's own live-token protocols — an ordinary least-squares slope of log market cap on log
+// TVL (0.52 on this snapshot) — and the category multiples are then refitted on the size-adjusted
+// ratios, median per category, shrunk toward the global median so a category with one or two live
+// protocols cannot set the board on an outlier (one live prediction market sits at a ratio of 400,
+// which is why the raw median is capped at 1.0 before shrinking and the used multiple at 0.60).
+// Growth, maturity and breadth keep the calibrated forms of the previous version: refitting them
+// on the same live peers did not improve held-out error in the probe, so they are not refitted.
+// Then:
 //
-//   multiple   = shrink(category median mcap/TVL, global median mcap/TVL)
+//   size       = (tvl_usd / reference_tvl) ^ (slope - 1)   (slope fitted, reference the median live TVL)
+//   multiple   = shrink(category median of mcap / (tvl x size), global median of the same)
 //   growth     = clamp(change_7d, -60, 120) per cent
 //   growthMult = 1 + (growth / 100) x GROWTH_WEIGHT
 //   maturity   = 0.6 + min(age_days, 1095) / 1095 x 0.4   (age_days unknown: 365)
 //   breadth    = 0.92 + 0.08 x min(chains, 5) / 5
-//   implied    = max(1, round(tvl_usd x multiple x growthMult x maturity x breadth))
+//   implied    = max(1, round(tvl_usd x multiple x size x growthMult x maturity x breadth))
 //
 // No protocol name is ever special-cased: the same function scores every row, and the dashboard
 // prints the calibration table the snapshot produced, so a reader can check every multiple.
@@ -84,7 +91,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2-calibrated';
+export const MODEL_VERSION = 'radar-3-fitted';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -104,9 +111,37 @@ export interface FarmStep {
   time: string;
 }
 
+/** A farm budget: the costed plan in numbers, so a reader can judge it before spending. */
+export interface FarmBudget {
+  primary_capital_usd: number;
+  secondary_capital_usd: number;
+  capital_at_risk_usd: number;
+  gas_usd: number;
+  opportunity_cost_usd: number;
+  break_even_reward_usd: number;
+  hold_days: number;
+  active_minutes: number;
+  review_only: boolean;
+}
+
+/** A row's valuation range: the same implied value at its category's peer quartiles. */
+export interface Pricing {
+  sector: number;
+  size: number;
+  growth: number;
+  age: number;
+  breadth: number;
+  implied: number;
+  low: number;
+  high: number;
+  peer_scope: 'category' | 'global';
+  peers: { name: string; category: string; tvl: number; market_cap: number }[];
+}
+
 /** One row of board.json: the ranked board's row. */
 export interface BoardRow {
   rank: number;
+  legacy_rank: number;
   slug: string;
   name: string;
   category: string | null;
@@ -122,6 +157,7 @@ export interface BoardRow {
   implied_value_usd: number;
   model: {
     category_multiple: number;
+    size_multiplier: number;
     growth_pct: number;
     growth_multiplier: number;
     maturity_multiplier: number;
@@ -129,11 +165,14 @@ export interface BoardRow {
     age_days: number | null;
   };
   farm_steps: string[];
+  farm_budget: FarmBudget;
+  pricing: Pricing;
 }
 
 /** The dashboard's compact view of one row, with farm plans generated in the page. */
 export interface RadarRow {
   rank: number;
+  legacy_rank: number;
   slug: string;
   name: string;
   category: string | null;
@@ -145,9 +184,12 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   category_multiple: number;
+  size_multiplier: number;
   growth_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
+  farm_budget: FarmBudget;
+  pricing: Pricing;
 }
 
 /** A live-token protocol: it already trades, so the board shows the market's own value, not a model's. */
@@ -169,6 +211,7 @@ export interface RadarData {
   floor_usd: number;
   model: ModelConstants;
   model_version: string;
+  fit: FittedSize;
   watchlist_size: number;
   watchlist: string[];
   board_size: number;
@@ -179,6 +222,53 @@ export interface RadarData {
   calibration: CalibrationRow[];
   rows: RadarRow[];
   live: LiveRow[];
+}
+
+/** The fitted size effect: the log-log slope and the reference TVL it pivots on. */
+export interface FittedSize {
+  slope: number;
+  reference_tvl_usd: number;
+  live_peers: number;
+}
+
+/** The live-token protocols the fit and the calibration are built on, sorted by slug. */
+export function livePeersForFit(snapshot: Snapshot): SnapshotProtocol[] {
+  return snapshot.protocols
+    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .slice()
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+}
+
+/**
+ * The size fit: an ordinary least-squares slope of log market cap on log TVL over the
+ * snapshot's live-token protocols, with the reference TVL the median live TVL. A slope of
+ * one would say value grows in proportion to TVL; the fitted slope near one half says it
+ * grows with the square root. The fit is recomputed from the snapshot on every run, never
+ * hard-coded, so a future snapshot refits itself.
+ */
+export function fitSize(snapshot: Snapshot): FittedSize {
+  const live = livePeersForFit(snapshot);
+  const xs = live.map((p) => Math.log10(p.tvl_usd));
+  const ys = live.map((p) => Math.log10(p.mcap_usd!));
+  const n = live.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+    sxx += (xs[i]! - mx) * (xs[i]! - mx);
+  }
+  const slope = sxx > 0 ? sxy / sxx : 1;
+  const tvls = live.map((p) => p.tvl_usd).sort((a, b) => a - b);
+  const ref = median(tvls) ?? 1;
+  return { slope: Math.round(slope * 10000) / 10000, reference_tvl_usd: ref, live_peers: n };
+}
+
+/** The size multiplier for a TVL: one at the reference TVL, smaller above it, larger below. */
+export function sizeMultiplier(tvl: number, fit: FittedSize): number {
+  if (!(tvl > 0) || !(fit.reference_tvl_usd > 0)) return 1;
+  return Math.round(Math.pow(tvl / fit.reference_tvl_usd, fit.slope - 1) * 10000) / 10000;
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -262,12 +352,68 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): {
   return { globalMedian, byCategory, table };
 }
 
-/** The three multipliers and the implied value one protocol gets under `model`. */
+/**
+ * The fitted calibration: the same median-and-shrink as calibrate(), but every live
+ * ratio is first divided by the protocol's size multiplier, so the category multiple is
+ * the multiple of the size-adjusted ratio. A category with no live protocol at all falls
+ * back to the global median outright, exactly as the fixed version does.
+ */
+export function calibrateFitted(
+  snapshot: Snapshot,
+  fit: FittedSize,
+  model: ModelConstants = MODEL,
+): {
+  globalMedian: number;
+  byCategory: Map<string, number>;
+  table: CalibrationRow[];
+} {
+  const liveRatios: number[] = [];
+  const byCategoryRatios = new Map<string, number[]>();
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
+    const ratio = p.mcap_usd / (p.tvl_usd * sizeMultiplier(p.tvl_usd, fit));
+    liveRatios.push(ratio);
+    const key = p.category ?? 'Uncategorised';
+    const list = byCategoryRatios.get(key) ?? [];
+    list.push(ratio);
+    byCategoryRatios.set(key, list);
+  }
+  liveRatios.sort((a, b) => a - b);
+  const globalMedian = median(liveRatios) ?? 0.2;
+  const byCategory = new Map<string, number>();
+  const table: CalibrationRow[] = [];
+  const categories = new Set<string>();
+  for (const p of snapshot.protocols) categories.add(p.category ?? 'Uncategorised');
+  for (const category of [...categories].sort()) {
+    const ratios = (byCategoryRatios.get(category) ?? []).slice().sort((a, b) => a - b);
+    const raw = median(ratios);
+    const capped = raw === null ? globalMedian : Math.min(raw, model.raw_median_cap);
+    const used = Math.max(
+      model.multiple_floor,
+      Math.min(
+        model.multiple_cap,
+        (ratios.length * capped + model.shrink_weight * globalMedian) /
+          (ratios.length + model.shrink_weight),
+      ),
+    );
+    byCategory.set(category, used);
+    table.push({
+      category,
+      live_n: ratios.length,
+      raw_median: raw === null ? null : Math.round(raw * 10000) / 10000,
+      used_multiple: Math.round(used * 10000) / 10000,
+    });
+  }
+  return { globalMedian, byCategory, table };
+}
+
+/** The three multipliers, the size multiplier and the implied value one protocol gets under `model`. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
   multiple: number,
   model: ModelConstants,
+  sizeMult = 1,
 ): { implied: number; growthPct: number; growthMult: number; maturityMult: number; breadthMult: number; age: number | null } {
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
@@ -280,7 +426,7 @@ export function impliedValue(
   const breadthMult =
     model.breadth_floor +
     (Math.min(Math.max(protocol.chains.length, 0), model.breadth_chains) / model.breadth_chains) * model.breadth_range;
-  const base = protocol.tvl_usd * multiple;
+  const base = protocol.tvl_usd * multiple * sizeMult;
   const implied = Math.max(1, Math.round(base * growthMult * maturityMult * breadthMult));
   return { implied, growthPct, growthMult, maturityMult, breadthMult, age };
 }
@@ -324,9 +470,157 @@ export function isRankable(p: SnapshotProtocol): boolean {
   return true;
 }
 
+/** Whether a protocol's farm plan is review-only: its market is directional speculation or a
+ * cover purchase, not a deposit that earns farming points, so no capital is costed for it. */
+export function isReviewOnly(p: SnapshotProtocol): boolean {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('prediction')) return true;
+  if (c === 'insurance') return true;
+  return /\bperp\b/i.test(p.name);
+}
+
+/** One transaction's gas on a chain, in dollars: mainnet gas is an order above a rollup or Solana. */
+function gasPerTx(chain: string): number {
+  if (chain === 'Ethereum') return 10;
+  if (chain === 'Bitcoin') return 3;
+  return 1;
+}
+
+/** The first transaction's gas: a fresh wallet's first transaction is a cheap one. */
+function firstTxGas(chain: string): number {
+  if (chain === 'Ethereum') return 3;
+  if (chain === 'Bitcoin') return 2;
+  return 1;
+}
+
+/** How many weekly sessions a hold covers: one qualifying action a week. */
+function weeksFor(hold: number): number {
+  return Math.max(1, Math.ceil(hold / 7));
+}
+
+/**
+ * A protocol's farm budget in numbers, derived from the same cost schedule the farm steps
+ * print, so the budget and the steps agree. Gas is the sum of the plan's transactions (first,
+ * setup, second action, one a week, exit) on the protocol's first chain; the opportunity cost
+ * is 5% a year on the capital at risk for the hold; break-even is gas plus opportunity cost.
+ * Review-only rows cost nothing and risk no capital; their active minutes are the review
+ * steps' own time.
+ */
+export function farmBudget(p: SnapshotProtocol, age: number | null): FarmBudget {
+  if (isReviewOnly(p)) {
+    return {
+      primary_capital_usd: 0,
+      secondary_capital_usd: 0,
+      capital_at_risk_usd: 0,
+      gas_usd: 0,
+      opportunity_cost_usd: 0,
+      break_even_reward_usd: 0,
+      hold_days: 0,
+      active_minutes: 58,
+      review_only: true,
+    };
+  }
+  const chain = chainOf(p);
+  const primary = capitalFor(p);
+  const secondary = Math.max(10, Math.round(primary / 5));
+  const capitalAtRisk = primary + secondary;
+  const hold = holdDaysFor(age);
+  const weeks = weeksFor(hold);
+  const gas =
+    firstTxGas(chain) +
+    gasPerTx(chain) +
+    Math.max(2, Math.round(primary / 25)) +
+    2 * weeks +
+    gasPerTx(chain);
+  const opportunity = Math.round(capitalAtRisk * 0.05 * (hold / 365) * 100) / 100;
+  return {
+    primary_capital_usd: primary,
+    secondary_capital_usd: secondary,
+    capital_at_risk_usd: capitalAtRisk,
+    gas_usd: gas,
+    opportunity_cost_usd: opportunity,
+    break_even_reward_usd: Math.round((gas + opportunity) * 100) / 100,
+    hold_days: hold,
+    active_minutes: 55 + 10 * weeks,
+    review_only: false,
+  };
+}
+
+/** The live peers' size-adjusted ratios, by category and globally, for pricing ranges. */
+function adjustedPeerRatios(
+  snapshot: Snapshot,
+  fit: FittedSize | null,
+): { byCategory: Map<string, number[]>; global: number[] } {
+  const byCategory = new Map<string, number[]>();
+  const global: number[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
+    const size = fit === null ? 1 : sizeMultiplier(p.tvl_usd, fit);
+    const ratio = p.mcap_usd / (p.tvl_usd * size);
+    global.push(ratio);
+    const key = p.category ?? 'Uncategorised';
+    const list = byCategory.get(key) ?? [];
+    list.push(ratio);
+    byCategory.set(key, list);
+  }
+  global.sort((a, b) => a - b);
+  for (const list of byCategory.values()) list.sort((a, b) => a - b);
+  return { byCategory, global };
+}
+
+/** A sorted list's quartile, by linear interpolation. */
+function quartile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo]!;
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (pos - lo);
+}
+
+/** A row's pricing range: the same implied value at its peer scope's ratio quartiles. */
+function pricingFor(
+  p: SnapshotProtocol,
+  snapshot: Snapshot,
+  fit: FittedSize | null,
+  multiple: number,
+  size: number,
+  growthMult: number,
+  maturityMult: number,
+  breadthMult: number,
+  implied: number,
+): Pricing {
+  const { byCategory, global } = adjustedPeerRatios(snapshot, fit);
+  const inCategory = byCategory.get(p.category ?? 'Uncategorised') ?? [];
+  const scope = inCategory.length >= 3 ? 'category' : 'global';
+  const ratios = scope === 'category' ? inCategory : global;
+  const lowRatio = quartile(ratios, 0.25);
+  const highRatio = quartile(ratios, 0.75);
+  const factor = size * growthMult * maturityMult * breadthMult;
+  const peers = snapshot.protocols
+    .filter((q) => q.mcap_usd !== null && q.mcap_usd > 0 && q.tvl_usd > 0)
+    .filter((q) => (scope === 'category' ? (q.category ?? 'Uncategorised') === (p.category ?? 'Uncategorised') : true))
+    .map((q) => ({ q, d: Math.abs(Math.log10(q.tvl_usd) - Math.log10(p.tvl_usd)) }))
+    .sort((a, b) => a.d - b.d || (a.q.slug < b.q.slug ? -1 : 1))
+    .slice(0, 8)
+    .map(({ q }) => ({ name: q.name, category: q.category ?? 'Uncategorised', tvl: q.tvl_usd, market_cap: q.mcap_usd! }));
+  return {
+    sector: multiple,
+    size,
+    growth: growthMult,
+    age: maturityMult,
+    breadth: breadthMult,
+    implied,
+    low: Math.max(1, Math.round(p.tvl_usd * lowRatio * factor)),
+    high: Math.max(1, Math.round(p.tvl_usd * highRatio * factor)),
+    peer_scope: scope,
+    peers,
+  };
+}
+
 /** The protocols the board ranks, strongest first, with ranks 1..n. */
-export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
-  const { byCategory } = calibrate(snapshot, model);
+export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, fit: FittedSize | null = null): BoardRow[] {
+  const { byCategory } = fit === null ? calibrate(snapshot, model) : calibrateFitted(snapshot, fit, model);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, SnapshotProtocol>();
   // The watchlist is the floor: every slug, even one the snapshot no longer carries (it cannot, but
@@ -343,24 +637,28 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   const scored = [...chosen.values()].map((p) => {
     const multiple = byCategory.get(p.category ?? 'Uncategorised') ?? 0.2;
+    const size = fit === null ? 1 : sizeMultiplier(p.tvl_usd, fit);
     const { growthPct, growthMult, maturityMult, breadthMult, age } = impliedValue(
       p,
       snapshot.as_of,
       multiple,
       model,
+      size,
     );
     // The board's implied value is computed from the rounded components it carries, so the
     // dashboard's recompute from those same numbers reproduces it exactly.
     const multiple6 = Math.round(multiple * 1e6) / 1e6;
+    const size4 = round4(size);
     const gm4 = round4(growthMult);
     const mm4 = round4(maturityMult);
     const bm4 = round4(breadthMult);
-    const implied = Math.max(1, Math.round(p.tvl_usd * multiple6 * gm4 * mm4 * bm4));
-    return { p, multiple: multiple6, implied, growthPct, growthMult: gm4, maturityMult: mm4, breadthMult: bm4, age };
+    const implied = Math.max(1, Math.round(p.tvl_usd * multiple6 * size4 * gm4 * mm4 * bm4));
+    return { p, multiple: multiple6, size: size4, implied, growthPct, growthMult: gm4, maturityMult: mm4, breadthMult: bm4, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
     rank: i + 1,
+    legacy_rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
     category: s.p.category,
@@ -376,6 +674,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     implied_value_usd: s.implied,
     model: {
       category_multiple: s.multiple,
+      size_multiplier: s.size,
       growth_pct: s.growthPct,
       growth_multiplier: s.growthMult,
       maturity_multiplier: s.maturityMult,
@@ -383,6 +682,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age).map(stepText),
+    farm_budget: farmBudget(s.p, s.age),
+    pricing: pricingFor(s.p, snapshot, fit, s.multiple, s.size, s.growthMult, s.maturityMult, s.breadthMult, s.implied),
   }));
 }
 
@@ -461,18 +762,60 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
 }
 
 /**
- * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived
+ * A protocol's farm plan: eight steps, each an action with a cost and a time. The plan is derived
  * from the protocol's own record (category, chains, TVL and age), never from a hand-written list
- * of names. The first step is safety, the last is the exit; the middle five are the farming itself.
+ * of names. The first step is verification — the snapshot alone proves neither that a campaign is
+ * running nor that a wallet qualifies — then safety, the farming itself, the hold, the claim and
+ * the exit. A review-only protocol gets six verification steps instead and no capital at all:
+ * its market is directional, so the plan says what to check, not what to fund.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
+  if (isReviewOnly(p)) {
+    return [
+      {
+        text: `Open ${p.name}'s own site and docs first and check the domain, the chain it runs on and whether it publishes any points or rewards terms. Nothing in this snapshot proves a campaign exists or that any wallet qualifies.`,
+        cost: '$0',
+        time: '10 minutes',
+      },
+      {
+        text: `Read what the protocol actually asks for on ${chain} and do not fund a position to find out. If no low-risk route is documented, keep the entry as watch-only.`,
+        cost: '$0',
+        time: '15 minutes',
+      },
+      {
+        text: `Work out how you would exit before you enter: check the withdrawal path and whether any program names this action as qualifying. Never transact only to look active.`,
+        cost: '$0',
+        time: '10 minutes',
+      },
+      {
+        text: `Note the official announcement channel and write down which facts are still missing before this entry could be farmed.`,
+        cost: '$0',
+        time: '5 minutes',
+      },
+      {
+        text: `Watch the official channel for a claim. Only if a real claim opens, confirm the domain, the network and the fee first; otherwise do nothing.`,
+        cost: '$0',
+        time: '10 minutes',
+      },
+      {
+        text: `Leave the entry on the watchlist until the missing facts are on record. A protocol having no token yet is not evidence it will reward activity.`,
+        cost: '$0',
+        time: '8 minutes',
+      },
+    ];
+  }
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const gas = gasFor(chain);
   const action = actionFor(p, capital, chain);
   const second = secondActionFor(p, capital, chain);
   return [
+    {
+      text: `Find ${p.name}'s official app and docs and check the domain, the supported network and the rewards terms before funding anything: the snapshot alone proves neither that a campaign is running nor that a wallet qualifies.`,
+      cost: 'no fee to check',
+      time: '10 minutes',
+    },
     {
       text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
       cost: 'under $3 of gas for the first transaction',
@@ -534,6 +877,7 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 export function radarRow(row: BoardRow): RadarRow {
   return {
     rank: row.rank,
+    legacy_rank: row.legacy_rank,
     slug: row.slug,
     name: row.name,
     category: row.category,
@@ -545,17 +889,26 @@ export function radarRow(row: BoardRow): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     category_multiple: row.model.category_multiple,
+    size_multiplier: row.model.size_multiplier,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
+    farm_budget: row.farm_budget,
+    pricing: row.pricing,
   };
 }
 
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): { board: BoardRow[]; radar: RadarData } {
-  const board = buildBoard(snapshot, model);
+  const fit = fitSize(snapshot);
+  const board = buildBoard(snapshot, model, fit);
+  // The previous version's ranks, from the same snapshot with the size effect switched off,
+  // so the dashboard can show how far each row moved.
+  const legacy = buildBoard(snapshot, model, null);
+  const legacyRank = new Map(legacy.map((r) => [r.slug, r.rank]));
+  for (const row of board) row.legacy_rank = legacyRank.get(row.slug) ?? row.rank;
   const live = liveRows(snapshot);
-  const { globalMedian, table } = calibrate(snapshot, model);
+  const { globalMedian, table } = calibrateFitted(snapshot, fit, model);
   const early = board.filter((r) => !snapshot.watchlist.includes(r.slug)).length;
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -563,6 +916,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     floor_usd: snapshot.floor_usd,
     model,
     model_version: MODEL_VERSION,
+    fit,
     watchlist_size: snapshot.watchlist.length,
     watchlist: snapshot.watchlist,
     board_size: board.length,
