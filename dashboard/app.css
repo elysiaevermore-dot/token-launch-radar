@@ -117,8 +117,8 @@ tbody tr[data-selected="true"] { background: #1a2f26; }
 .foot { margin-top: var(--step-5); color: var(--muted); font-size: 13px; display: grid; gap: var(--step-2); }
 
 .detail {
-  position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw); z-index: 10;
-  background: var(--surface); border-left: 1px solid var(--border); padding: var(--step-5);
+  position: fixed; inset: 0; margin: auto; width: min(1040px, 94vw); max-height: 94vh; z-index: 10;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--step-5);
   overflow-y: auto; color: var(--ink);
 }
 .detail[hidden] { display: none; }
@@ -159,3 +159,33 @@ tbody tr[data-selected="true"] { background: #1a2f26; }
 .strip b { color: var(--ink); font-family: var(--font-num); font-weight: 500; }
 .strip .flag { color: var(--amber); }
 .strip .flag b { color: var(--amber); }
+
+
+.cost-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.cost-card { display: grid; gap: 2px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.cost-card span, .cost-card small { color: var(--muted); font-size: 12px; }
+.cost-card strong { font-size: 20px; line-height: 1.25; }
+.cost-accent strong { color: var(--accent); }
+.plan-alert { margin: 10px 0 0; color: var(--amber); font-size: 12px; }
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.detail-grid .detail-section { margin-top: 14px; gap: 8px; }
+.section-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.detail-grid .steps { gap: 6px; }
+.detail-grid .steps li { padding: 6px 9px; background: var(--panel); border-radius: 6px; font-size: 13px; }
+.step-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font: 11px var(--font-num); margin-top: 4px; }
+.step-meta span:last-child { color: var(--accent); }
+.detail-grid .equation { gap: 5px; padding: 9px 12px; }
+.detail-grid .equation b { text-align: right; font-size: 12px; }
+.detail-grid .sub { font-size: 12px; }
+@media (max-width: 720px) {
+  .detail { padding: 14px; }
+  .detail-grid { display: block; }
+  .cost-cards { gap: 6px; }
+  .cost-card { padding: 8px; }
+  .cost-card strong { font-size: 15px; }
+}
+
+.rank-delta { display: block; color: var(--muted); font: 10px var(--font-num); white-space: nowrap; }
+.peer-evidence h4 { margin: 0; color: var(--ink); font-size: 12px; }
+.peer-evidence > div { gap: 5px; }
+.peer-evidence > div b { white-space: nowrap; font-size: 11px; }

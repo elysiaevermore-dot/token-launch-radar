@@ -1,7 +1,7 @@
-// Token Radar, radar-2-calibrated (Node 22, standard library only).
+// Token Radar v4 (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
-// every rankable pre-token protocol with the calibrated model in lib/model.ts, writes the ranked
+// every rankable pre-token protocol with the held-out-selected model in lib/fitted.ts, writes the ranked
 // board to /output/board.json, and copies this repository's dashboard/ and screenshots/ to /output.
 // Last, it writes /output/dossier.json, the summary the judge reads, with the vendored make.fun
 // library.
@@ -16,6 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { boardIssue, buildRadar, dataScript, parseSnapshot, type BoardRow } from './lib/model.ts';
+import { fitLaunch } from './lib/fitted.ts';
 import { analyseSnapshot, extraScript } from './lib/analysis.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
@@ -43,7 +44,8 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
+const fit = fitLaunch(snapshot);
+const { board, radar } = buildRadar(snapshot, undefined, fit);
 // The second opinion, computed from the same snapshot and board and shipped
 // beside them: it never feeds back into a board value, a multiple or a rank.
 const analysis = analyseSnapshot(snapshot, board);
@@ -62,7 +64,7 @@ function boardSound(board: BoardRow[]): string | null {
     const row = board[i]!;
     if (row.rank !== i + 1) return `row ${i + 1} carries rank ${row.rank}: the board is not in rank order`;
     if (!(row.tvl_usd > 0)) return `${row.slug} has TVL ${row.tvl_usd}`;
-    const recomputed = Math.max(1, Math.round(row.tvl_usd * row.model.category_multiple * row.model.growth_multiplier * row.model.maturity_multiplier * row.model.breadth_multiplier));
+    const recomputed = Math.max(1, Math.round(row.tvl_usd * row.model.category_multiple * row.model.size_multiplier * row.model.growth_multiplier * row.model.maturity_multiplier * row.model.breadth_multiplier));
     if (recomputed !== row.implied_value_usd) return `${row.slug} recomputes to $${recomputed}, not the board's $${row.implied_value_usd}`;
     if (i > 0 && row.implied_value_usd >= board[i - 1]!.implied_value_usd) return `row ${i + 1} ties or outranks row ${i} on implied value`;
   }
@@ -77,7 +79,7 @@ if (sound !== null) {
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar) + extraScript(analysis));
+writeFileSync(join(out, 'data.js'), dataScript(radar) + extraScript(analysis) + `window.RADAR_FIT=${JSON.stringify(fit.info)};\n`);
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
@@ -116,5 +118,5 @@ process.stdout.write(
     `token radar: strict gate passed: ${board.length} rows strictly decreasing, all ${snapshot.watchlist.length} watchlist slugs covered, page recompute matches\n`,
 );
 process.stdout.write(
-  `token radar: held-out check on ${analysis.validation.live_n} live peers: median error ${analysis.validation.median_abs_pct_error}% (log r ${analysis.validation.log_correlation}); peer odds cover ${Object.keys(analysis.odds).length} rows\n`,
+  `token radar: selected ${fit.info.selected}; ${fit.info.peers} distinct priced assets; peer percentile covers ${Object.keys(analysis.odds).length} rows\n`,
 );
