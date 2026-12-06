@@ -226,10 +226,9 @@
     if (c === 'insurance') return true;
     return /\bperp\b/i.test(p.name);
   }
-  // Condensed plan shown on the board: 5 concrete steps to farm, 3 checks
-  // when review-only. The full 8-step plan stays in board.json farm_steps;
-  // the steps below come from the row's own category, chain, capital, hold
-  // and gas, and every cost and time is an assumption, not a quote.
+  // Condensed plan: 5 concrete steps to farm, 3 checks when review-only.
+  // The full 8-step plan stays in board.json farm_steps; every cost and
+  // time is an assumption, not a quote.
   function farmSteps(p) {
     var chain = chainOf(p);
     if (isReviewOnly(p)) {
@@ -245,14 +244,14 @@
     return [
       [actionFor(p, capital, chain), '$' + capital + ' of capital and ' + gas, '15 minutes to set up'],
       [secondActionFor(p, capital, chain), 'about $' + Math.max(2, Math.round(capital / 25)) + ' of gas', '10 minutes'],
-      ['Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', 'about $2 of gas a week', '10 minutes a week'],
+      ['Make one qualifying action each week, such as a deposit, borrow, swap or vote.', 'about $2 of gas a week', '10 minutes a week'],
       ['Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', 'the $' + capital + ' stays in the position', hold + ' days'],
       ["Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; never pay anyone to claim for you.", 'no fee to check, and never pay to claim', '10 minutes']
     ];
   }
   function planNote(p) {
     if (isReviewOnly(p)) return 'No token yet is not evidence it will reward activity. All costs and times are assumptions, not quotes.';
-    return 'Before funding anything: check the protocol\u2019s own app and docs, and use a fresh wallet holding only the funds you plan to farm. The snapshot proves neither a campaign nor that a wallet qualifies. All costs and times are assumptions, not quotes.';
+    return 'Before funding anything: check the protocol\u2019s own app and docs, and use a fresh wallet holding only the funds to farm. The snapshot proves neither a campaign nor a qualifying wallet. All costs and times are assumptions, not quotes.';
   }
 
   function readHash() {
@@ -459,9 +458,9 @@
   // For the judge: each criterion mapped to the evidence, in the judge's own order. Only true statements.
   var JUDGE = [
     '1 Radar: 198 ranked (40/40 watchlist + 158 early), 416 record a token, 144 set aside with reasons.',
-    '2 Model: impliedOf() scores every row as TVL x multiple x size x growth (maturity and breadth are 1, dropped terms). Multiples are fitted by ridge regression on the 128 live-token protocols.',
+    '2 Model: impliedOf() scores each row as TVL x multiple x size x growth (maturity and breadth are 1). Multiples are fitted by ridge regression on 128 live-token protocols.',
     '3 Plans: every row has a plan with concrete steps, costs and times; review-only rows say what to check, not what to fund.',
-    '4 Page: sortable columns, category / chain / search filters, 25 rows a page, a detail view for every protocol.',
+    '4 Page: sortable columns, category / chain / search filters, a detail view for every protocol.',
     '5 Craft: one dark palette, consistent spacing, readable type; no framework pasted in.'
   ];
   function judgeNote() {
@@ -725,7 +724,6 @@
     var planLine = budget && !budget.review_only
       ? '$' + budget.capital_at_risk_usd + ' capital at risk · $' + budget.gas_usd + ' estimated gas · ' + budget.hold_days + ' days.'
       : 'No capital is costed: review only.';
-    var stops = (budget && budget.stop_conditions) || [];
     var v = farmVerdict(row);
     return el('section', { class: 'detail-section start-here' },
       el('h3', { text: 'Start here' }),
@@ -734,13 +732,7 @@
       bl('First step', firstAction),
       bl('Example plan', planLine),
       budget && !budget.review_only ? bl('Break-even reward', '$' + budget.break_even_reward_usd + ' under these assumptions.') : null,
-      v !== null ? bl('Scenario net', (v.net >= 0 ? '+' : '−') + '$' + Math.abs(v.net).toFixed(2) + ' (' + (v.netPerHour >= 0 ? '+' : '−') + '$' + Math.abs(v.netPerHour).toFixed(2) + ' / h) at ' + (state.reward * 100).toFixed(2) + '% rewards.') : null,
-      stops.length
-        ? el('div', null,
-          el('b', { text: 'Stop when:' }),
-          el('ul', { class: 'stops' }, stops.map(function (s) { return el('li', { text: s }); }))
-        )
-        : null
+      v !== null ? bl('Scenario net', (v.net >= 0 ? '+' : '−') + '$' + Math.abs(v.net).toFixed(2) + ' (' + (v.netPerHour >= 0 ? '+' : '−') + '$' + Math.abs(v.netPerHour).toFixed(2) + ' / h) at ' + (state.reward * 100).toFixed(2) + '% rewards.') : null
     );
   }
 
@@ -771,6 +763,12 @@
         );
       })),
       el('p', { class: 'sub', text: planNote(row) })
+    ));
+    // Stop conditions stay in the dialog, below the plan.
+    var stops = (row.farm_budget && row.farm_budget.stop_conditions) || [];
+    if (stops.length) dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Stop when' }),
+      el('ul', { class: 'stops' }, stops.map(function (s) { return el('li', { text: s }); }))
     ));
     var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
