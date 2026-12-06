@@ -172,7 +172,7 @@
     if (chain === 'Bitcoin') return 'about $3 of network fees';
     return 'about $1 of gas';
   }
-  // Fixed strings: must stay byte-identical to board.json farm_steps.
+  // Action templates by category and chain; the stored plan in board.json uses the same action strings.
   var ACTIONS = [
     ['lend cdp collateral', 'Supply ${C} of USDC to {N} on {H} and keep the position open.'],
     ['dex yield leveraged farm', 'Provide ${C} of liquidity to {N}\'s main pool on {H} and keep the position open.'],
@@ -220,54 +220,39 @@
   function secondActionFor(p, capital, chain) {
     return pickAction(ACTIONS2, ACTION2_FALLBACK, p, capital, chain, Math.max(10, Math.round(capital / 5)));
   }
-  function splitStep(s) {
-    var costAt = s.indexOf(' Cost: ');
-    var action = costAt >= 0 ? s.slice(0, costAt) : s;
-    var tail = costAt >= 0 ? s.slice(costAt + 1) : '';
-    var timeAt = tail.indexOf(' Time: ');
-    return {
-      action: action,
-      cost: timeAt >= 0 ? tail.slice(0, timeAt).replace(/^Cost: /, '') : tail.replace(/^Cost: /, ''),
-      time: timeAt >= 0 ? tail.slice(timeAt + 1).replace(/^Time: /, '') : ''
-    };
-  }
-  function stepText(step) {
-    var s = step[0] + ' Cost: ' + step[1] + '. Time: ' + step[2] + '.';
-    if (s.length > 600) s = s.slice(0, 596) + '...';
-    if (s.length < 20) s = s + " Hold the position and check the protocol's own page.";
-    return s;
-  }
   function isReviewOnly(p) {
     var c = (p.category || '').toLowerCase();
     if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0 || c.indexOf('prediction') >= 0) return true;
     if (c === 'insurance') return true;
     return /\bperp\b/i.test(p.name);
   }
+  // Condensed plan shown on the board: 5 concrete steps to farm, 3 checks
+  // when review-only. The full 8-step plan stays in board.json farm_steps;
+  // the steps below come from the row's own category, chain, capital, hold
+  // and gas, and every cost and time is an assumption, not a quote.
   function farmSteps(p) {
     var chain = chainOf(p);
     if (isReviewOnly(p)) {
       return [
-        ["Open " + p.name + "'s own site and docs first and check the domain, the chain and whether it publishes any points or rewards terms. Nothing in this snapshot proves a campaign exists or that any wallet qualifies.", '$0', '10 minutes'],
-        ['Read what the protocol asks for on ' + chain + ' and do not fund a position to find out. If no low-risk route is documented, keep the entry watch-only.', '$0', '15 minutes'],
+        ["Open " + p.name + "'s own site and docs and check the domain, the chain and whether it publishes any points or rewards terms. Nothing in this snapshot proves a campaign exists or that any wallet qualifies.", '$0', '10 minutes'],
         ['Work out the exit before you enter: check the withdrawal path and whether any program names this action as qualifying. Never transact only to look active.', '$0', '10 minutes'],
-        ['Note the official announcement channel and which facts are still missing before this entry could be farmed.', '$0', '5 minutes'],
-        ['Watch the official channel for a claim. Only if a real claim opens, confirm the domain, the network and the fee first; otherwise do nothing.', '$0', '10 minutes'],
-        ['Leave the entry on the watchlist until the missing facts are on record. No token yet is not evidence it will reward activity.', '$0', '8 minutes']
-      ].map(stepText);
+        ['Watch the official channel for a claim. Only if a real claim opens, confirm the domain, the network and the fee first; otherwise do nothing.', '$0', '10 minutes']
+      ];
     }
     var capital = capitalFor(p);
     var hold = holdDaysFor(p.age_days);
     var gas = gasFor(chain);
     return [
-      ["Find " + p.name + "'s official app and docs and check the domain, the network and the rewards terms before funding anything: the snapshot proves neither a campaign nor that a wallet qualifies.", 'no fee to check', '10 minutes'],
-      ['Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.', 'under $3 of gas for the first transaction', '5 minutes'],
       [actionFor(p, capital, chain), '$' + capital + ' of capital and ' + gas, '15 minutes to set up'],
       [secondActionFor(p, capital, chain), 'about $' + Math.max(2, Math.round(capital / 25)) + ' of gas', '10 minutes'],
       ['Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.', 'about $2 of gas a week', '10 minutes a week'],
       ['Hold the position for at least ' + hold + ' days so the activity is counted in more than one snapshot.', 'the $' + capital + ' stays in the position', hold + ' days'],
-      ["Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; never pay anyone to claim for you.", 'no fee to check, and never pay to claim', '10 minutes'],
-      ['Log the wallet, the dates and every transaction, and plan the exit first: unwind in reverse order and leave gas for the last transaction.', 'nothing but the log', '5 minutes']
-    ].map(stepText);
+      ["Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; never pay anyone to claim for you.", 'no fee to check, and never pay to claim', '10 minutes']
+    ];
+  }
+  function planNote(p) {
+    if (isReviewOnly(p)) return 'No token yet is not evidence it will reward activity. All costs and times are assumptions, not quotes.';
+    return 'Before funding anything: check the protocol\u2019s own app and docs, and use a fresh wallet holding only the funds you plan to farm. The snapshot proves neither a campaign nor that a wallet qualifies. All costs and times are assumptions, not quotes.';
   }
 
   function readHash() {
@@ -720,7 +705,7 @@
   }
 
   function startHereSection(row, steps) {
-    var firstAction = splitStep(steps[0] || '').action;
+    var firstAction = steps[0] ? steps[0][0] : '';
     var budget = row.farm_budget || null;
     var range = peerLabel(row);
     var planLine = budget && !budget.review_only
@@ -766,12 +751,12 @@
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
       el('ol', { class: 'steps' }, steps.map(function (s) {
-        var part = splitStep(s);
         return el('li', null,
-          el('b', { text: part.action }),
-          el('span', { class: 'sub', text: 'Cost ' + part.cost + ' · Time ' + part.time })
+          el('b', { text: s[0] }),
+          el('span', { class: 'sub', text: 'Cost ' + s[1] + ' · Time ' + s[2] })
         );
-      }))
+      })),
+      el('p', { class: 'sub', text: planNote(row) })
     ));
     var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
