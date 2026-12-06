@@ -575,6 +575,7 @@
       ['Rank', 'implied', function (r) { return rankCell(r); }],
       ['Protocol', 'name', function (r) { return nameCell(r); }],
       ['TVL', 'tvl', function (r) { return { class: 'num', text: fmtUsd(r.tvl_usd) }; }],
+      ['Peer range', null, function (r) { var p = r.pricing || null; return { class: 'num', text: p ? fmtUsd(p.low) + '–' + fmtUsd(p.high) : 'n/a' }; }],
       ['Token rate', 'tokenrate', function (r) { return { class: 'num', text: fmtTokenRate(r) }; }],
       ['Implied value', 'implied', function (r) { return { class: 'num', text: fmtUsd(r.implied_value_usd) }; }]
     ];
@@ -762,6 +763,16 @@
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
     dialog.appendChild(startHereSection(row, steps));
+    dialog.appendChild(el('section', { class: 'detail-section' },
+      el('h3', { text: 'Farm plan' }),
+      el('ol', { class: 'steps' }, steps.map(function (s) {
+        var part = splitStep(s);
+        return el('li', null,
+          el('b', { text: part.action }),
+          el('span', { class: 'sub', text: 'Cost ' + part.cost + ' · Time ' + part.time })
+        );
+      }))
+    ));
     var impliedSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Implied value' }),
       el('div', { class: 'equation' },
@@ -795,16 +806,6 @@
         el('ul', { class: 'peers' }, peerList)
       ));
     }
-    dialog.appendChild(el('section', { class: 'detail-section' },
-      el('h3', { text: 'Farm plan' }),
-      el('ol', { class: 'steps' }, steps.map(function (s) {
-        var part = splitStep(s);
-        return el('li', null,
-          el('b', { text: part.action }),
-          el('span', { class: 'sub', text: 'Cost ' + part.cost + ' · Time ' + part.time })
-        );
-      }))
-    ));
     if (typeof dialog.showModal === 'function') {
       if (!dialog.open) dialog.showModal();
     } else {
