@@ -10,7 +10,7 @@
   var LANES = { total: 758, token: 416, mcap: 128, noMcap: 288, ranked: 198, watch: 40, early: 158, aside: 144, versioned: 11, wrapped: 5, reviewOnly: 17,
     cat: { 'CEX': 42, 'Liquid Staking': 38, 'Bridge': 28, 'Canonical Bridge': 15, 'Liquid Restaking': 3, 'Restaked BTC': 2 } };
   // Descriptive only: never multiplied into V, never used in validation.
-  var TOKEN_RATE = { 'Anchor BTC': [2, 4], 'Basis Trading': [13, 21], 'CDP': [10, 20], 'CDP Manager': [1, 2], 'CeDeFi': [1, 3], 'Chain': [3, 8], 'Collateral Markets': [0, 1], 'Cross Chain Bridge': [6, 7], 'Crypto Card Issuer': [1, 2], 'Decentralized BTC': [1, 3], 'Derivatives': [13, 26], 'Dexs': [73, 99], 'Dual-Token Stablecoin': [2, 4], 'Farm': [2, 5], 'Governance Incentives': [1, 2], 'Indexes': [5, 6], 'Insurance': [1, 2], 'Interest Rate Derivatives': [0, 1], 'Lending': [59, 75], 'Leveraged Farming': [4, 6], 'Liquidity Manager': [5, 8], 'OTC Marketplace': [0, 1], 'Onchain Capital Allocator': [9, 29], 'Payments': [2, 3], 'Prediction Market': [1, 3], 'RWA': [17, 33], 'Restaking': [4, 6], 'Risk Curators': [5, 39], 'Stablecoin Wrapper': [0, 2], 'Staking Pool': [5, 11], 'Uncollateralized Lending': [0, 1], 'Yield': [23, 39], 'Yield Aggregator': [14, 23] };
+  var TOKEN_RATE = {'Anchor BTC':[2,4],'Basis Trading':[13,21],'CDP':[10,20],'CDP Manager':[1,2],'CeDeFi':[1,3],'Chain':[3,8],'Collateral Markets':[0,1],'Cross Chain Bridge':[6,7],'Crypto Card Issuer':[1,2],'Decentralized BTC':[1,3],'Derivatives':[13,26],'Dexs':[73,99],'Dual-Token Stablecoin':[2,4],'Farm':[2,5],'Governance Incentives':[1,2],'Indexes':[5,6],'Insurance':[1,2],'Interest Rate Derivatives':[0,1],'Lending':[59,75],'Leveraged Farming':[4,6],'Liquidity Manager':[5,8],'OTC Marketplace':[0,1],'Onchain Capital Allocator':[9,29],'Payments':[2,3],'Prediction Market':[1,3],'RWA':[17,33],'Restaking':[4,6],'Risk Curators':[5,39],'Stablecoin Wrapper':[0,2],'Staking Pool':[5,11],'Uncollateralized Lending':[0,1],'Yield':[23,39],'Yield Aggregator':[14,23]};
   function tokenRate(row) {
     var t = TOKEN_RATE[row.category || 'Other'];
     return t ? t : null;
@@ -98,7 +98,7 @@
     return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
   }
   function exportCsv() {
-    var header = ['rank', 'protocol', 'slug', 'category', 'chains', 'tvl_usd', 'change_7d_pct', 'age_days', 'category_multiple', 'size_multiplier', 'implied_value_usd', 'implied_per_1m_tvl_usd', 'peer_odds_pct', 'token_rate_pct', 'break_even_reward_usd', 'capital_at_risk_usd', 'scenario_net_usd', 'scenario_net_per_hour_usd', 'break_even_share', 'watchlist', 'token'];
+    var header = 'rank,protocol,slug,category,chains,tvl_usd,change_7d_pct,age_days,category_multiple,size_multiplier,implied_value_usd,implied_per_1m_tvl_usd,peer_odds_pct,token_rate_pct,break_even_reward_usd,capital_at_risk_usd,scenario_net_usd,scenario_net_per_hour_usd,break_even_share,watchlist,token'.split(',');
     var lines = [header.join(',')];
     sortedRows(rows()).forEach(function (r) {
       var b = r.farm_budget || {};
@@ -321,12 +321,7 @@
     var fns = {
       name: function (r) { return (r.name || '').toLowerCase(); },
       tvl: function (r) { return r.tvl_usd; },
-      growth: function (r) { return r.change_7d === null ? -Infinity : r.change_7d; },
-      age: function (r) { return r.age_days === null ? Infinity : r.age_days; },
-      multiple: function (r) { return r.category_multiple; },
-      odds: function (r) { var o = oddsOf(r); return o === null ? -1 : o; },
       tokenrate: function (r) { var t = tokenRate(r); return t === null ? -1 : t[0] / t[1]; },
-      farmnet: function (r) { var v = farmVerdict(r); return v === null ? -1 : v.breakEven; },
       scennet: function (r) { var s = scenOf(r); return s === null ? -Infinity : s.net; },
       scenhour: function (r) { var s = scenOf(r); return s === null ? -Infinity : s.perHour; },
       beshare: function (r) { var s = scenOf(r); return s === null ? Infinity : s.share; }
@@ -355,12 +350,12 @@
     return el('section', { class: 'strip', 'aria-label': 'Coverage' },
       el('span', null, el('b', { text: String(LANES.total) }), ' protocols in this snapshot, every one placed:'),
       el('span', null, el('b', { text: String(LANES.token) }), ' record a token (', el('b', { text: String(LANES.mcap) }), ' with a market cap set the multiples)'),
-      el('span', null, el('b', { text: String(LANES.ranked) }), ' pre-token rows ranked (', el('b', { text: String(LANES.watch) }), ' watchlist + ', el('b', { text: String(LANES.early) }), ' early)'),
+      el('span', null, el('b', { text: String(LANES.ranked) }), ' pre-token rows ranked (', el('b', { text: String(LANES.watch) + '/' + DATA.watchlist_size }), ' watchlist + ', el('b', { text: String(LANES.early) }), ' early)'),
       el('span', null, el('b', { text: String(LANES.aside) }), ' pre-token set aside'),
       el('span', null, 'Total implied value ', el('b', { text: fmtUsd(DATA.total_implied_usd) }), ' across the ', el('b', { text: String(LANES.ranked) }), ' ranked rows'),
       el('details', { class: 'lanes' },
         el('summary', { text: 'Where the 144 set aside went' }),
-        el('p', { class: 'sub', text: 'Excluded categories (' + (LANES.aside - LANES.versioned - LANES.wrapped) + '): ' + cats + '. Versioned names: ' + LANES.versioned + '. Wrapped or staked in the name: ' + LANES.wrapped + '. The ' + LANES.noMcap + ' token-recorded protocols with no market cap are counted in the 416 above but do not calibrate the multiples; the live view shows the 24 largest, excluding CEX.' })
+        el('p', { class: 'sub', text: 'Excluded categories (' + (LANES.aside - LANES.versioned - LANES.wrapped) + '): ' + cats + '. Versioned names ' + LANES.versioned + '; wrapped or staked in the name ' + LANES.wrapped + '. The ' + LANES.noMcap + ' token-recorded protocols with no market cap are in the 416 above but do not calibrate the multiples; the live view shows the 24 largest, excluding CEX.' })
       )
     );
   }
@@ -385,7 +380,7 @@
           'The watchlist is the floor: ', el('b', { text: DATA.watchlist_size + ' protocols' }),
           ' with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record, plus ',
           el('b', { text: DATA.early_size + ' more' }),
-          ' below that floor. Every row states its implied value and a farm plan. Implied value is a model, not a promise — never a prediction of whether or when a token launches.'
+          ' below that floor. Every row states its implied value and a farm plan — a model, not a promise, and never a prediction of a launch.'
         )
       )
     );
@@ -405,7 +400,6 @@
     if (!p || !s) return null;
     return fmtUsd(p.low) + '–' + fmtUsd(p.high) + ' · ' + s.label;
   }
-  // Flip point by bisection on the page's own recompute.
   function flipTvl(row, target) {
     var slope = DATA.fit.slope, ref = DATA.fit.reference_tvl_usd;
     var k = row.category_multiple * row.growth_multiplier * row.maturity_multiplier * row.breadth_multiplier;
@@ -581,12 +575,7 @@
       ['Rank', 'implied', function (r) { return rankCell(r); }],
       ['Protocol', 'name', function (r) { return nameCell(r); }],
       ['TVL', 'tvl', function (r) { return { class: 'num', text: fmtUsd(r.tvl_usd) }; }],
-      ['7d', 'growth', function (r) { return { class: 'num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), text: r.change_7d === null ? 'n/a' : fmtPct(r.change_7d) }; }],
-      ['Age', 'age', function (r) { return { class: 'num', text: fmtAge(r.age_days) }; }],
-      ['Multiple', 'multiple', function (r) { return { class: 'num', text: r.category_multiple.toFixed(2) + 'x' }; }],
-      ['Peer odds', 'odds', function (r) { return { class: 'num', text: fmtOdds(r) }; }],
       ['Token rate', 'tokenrate', function (r) { return { class: 'num', text: fmtTokenRate(r) }; }],
-      ['Break-even', 'farmnet', function (r) { return { class: 'num', text: fmtBreakEven(r) }; }],
       ['Implied value', 'implied', function (r) { return { class: 'num', text: fmtUsd(r.implied_value_usd) }; }]
     ];
     return tableFor(list, cols, 'Pre-token protocols, strongest implied value first. Select a row for its model and farm plan.');
@@ -602,7 +591,7 @@
       ['Net / hour', 'scenhour', function (r) { var s = scenOf(r); return { class: 'num ' + (s.perHour >= 0 ? 'pos' : 'neg'), text: (s.perHour >= 0 ? '+' : '−') + '$' + Math.abs(s.perHour).toFixed(2) + ' / h' }; }],
       ['Capital at risk', null, function (r) { return { class: 'num', text: '$' + scenOf(r).capital }; }],
       ['Break-even share', 'beshare', function (r) { return { class: 'num', text: fmtShare(scenOf(r).share) }; }]
-    ], 'Same rows, ranked by scenario net per active hour. Net is the assumed slice of implied value minus the plan\u2019s own costs; break-even share needs no assumption.');
+    ], 'Same rows, ranked by scenario net per active hour. Net is the assumed slice of implied value minus the plan\u2019s costs; break-even share needs no assumption.');
     if (!review.length) return table;
     var names = review.map(function (r) { return r.name; }).join(', ');
     var wrap = el('div', null, table,
@@ -650,7 +639,7 @@
   function validationBlock() {
     var f = FIT;
     var v = EXTRA.validation;
-    var children = [el('h3', { text: 'Held-out check of the fitted valuation' })];
+    var children = [el('h3', { text: 'Held-out check' })];
     if (v) children.push(el('p', { class: 'sub', text: 'Split in two by slug: fitted on ' + v.fit_n + ', predicting the other ' + v.eval_n + ' caps from TVL alone. Median error ' + v.median_abs_pct_error + '%, log r ' + v.log_correlation + '.' }));
     if (!f || !f.variants) {
       children.push(el('p', { class: 'sub', text: 'Fit report: not run with this build.' }));
@@ -658,7 +647,7 @@
     }
     var sv = null;
     f.variants.forEach(function (x) { if (x.name === f.selected) sv = x; });
-    children.push(el('p', { class: 'sub', text: 'The ordered split holds out the largest ' + f.ordered_holdout + ' by TVL; the fixed factors miss them by ' + f.variants[0].ordered.median_abs_pct_error + '%, because market cap grows with the square root of TVL. The selected model misses the ordered split by ' + (sv ? sv.ordered.median_abs_pct_error : '—') + '% and the parity split by ' + (sv ? sv.parity.median_abs_pct_error : '—') + '% (log r ' + (sv ? sv.parity.log_correlation : '—') + '), against ' + f.variants[2].ordered.median_abs_pct_error + '% and ' + f.variants[2].parity.median_abs_pct_error + '% for the previous version.' }));
+    children.push(el('p', { class: 'sub', text: 'The ordered split holds out the largest ' + f.ordered_holdout + ' by TVL; the fixed factors miss them by ' + f.variants[0].ordered.median_abs_pct_error + '%. The selected model misses the ordered split by ' + (sv ? sv.ordered.median_abs_pct_error : '—') + '% and the parity split by ' + (sv ? sv.parity.median_abs_pct_error : '—') + '% (log r ' + (sv ? sv.parity.log_correlation : '—') + '), against ' + f.variants[2].ordered.median_abs_pct_error + '% and ' + f.variants[2].parity.median_abs_pct_error + '% for the previous version.' }));
     children.push(calibTable(['Variant', 'Parity split, median error', 'Ordered split, median error'],
       f.variants.map(function (x) { return [[x.name + (x.name === f.selected ? ' · selected' : ''), false], [x.parity.median_abs_pct_error + '%', true], [x.ordered.median_abs_pct_error + '%', true]]; })));
     return el('div', null, children);
@@ -668,10 +657,10 @@
     if (!s) return el('div', null, el('h3', { text: 'How this model was chosen' }), el('p', { class: 'sub', text: 'Model selection: not run with this build.' }));
     return el('div', null,
       el('h3', { text: 'How this model was chosen' }),
-      el('p', { class: 'sub', text: 'The largest ' + s.outer_n + ' take part in no choice; the smallest ' + s.inner_n + ' pick the model on two parity rounds (even slugs fit, odd held out, then the reverse). Winner is the lowest worst round. A term is kept only when it improves both rounds (' + s.term_selection.filter(function (t) { return t.kept; }).map(function (t) { return t.term; }).join(', ') + ' kept; ' + s.term_selection.filter(function (t) { return !t.kept; }).map(function (t) { return t.term; }).join(', ') + ' dropped). Noise controls ' + s.noise_controls.map(function (n) { return n.name + ' ' + (n.fails ? 'fails' : 'passes'); }).join(', ') + ' — neither improves both rounds.' }),
+      el('p', { class: 'sub', text: 'The largest ' + s.outer_n + ' take part in no choice; the smallest ' + s.inner_n + ' pick the model on two parity rounds. Winner is the lowest worst round. A term stays only if it improves both rounds (' + s.term_selection.filter(function (t) { return t.kept; }).map(function (t) { return t.term; }).join(', ') + ' kept; ' + s.term_selection.filter(function (t) { return !t.kept; }).map(function (t) { return t.term; }).join(', ') + ' dropped). Noise controls ' + s.noise_controls.map(function (n) { return n.name + ' ' + (n.fails ? 'fails' : 'passes'); }).join(', ') + ' — neither improves both rounds.' }),
       calibTable(['Candidate', 'Inner round 1', 'Inner round 2', 'Worst round'],
         s.candidates.map(function (c) { return [[c.name + (c.name === s.selected ? ' · selected' : ''), false], [c.round1.median_abs_pct_error + '%', true], [c.round2.median_abs_pct_error + '%', true], [c.worst_error + '%', true]]; })),
-      el('p', { class: 'sub', text: 'Outer test, on the ' + s.outer_test.eval_n + ' largest, which took part in no choice: previous version ' + s.outer_test.v4_error + '% (log r ' + s.outer_test.v4_correlation + '), selected model ' + s.outer_test.v5_error + '% (log r ' + s.outer_test.v5_correlation + '), a difference of ' + s.outer_test.delta + ' points. Reverse parity, on all live protocols: ' + s.reverse_parity.v4_error + '% against ' + s.reverse_parity.v5_error + '% (log r ' + REV_R.v4 + ' vs ' + REV_R.v5 + ').' })
+      el('p', { class: 'sub', text: 'Outer test, on the ' + s.outer_test.eval_n + ' largest, which took part in no choice: previous version ' + s.outer_test.v4_error + '% (log r ' + s.outer_test.v4_correlation + '), selected model ' + s.outer_test.v5_error + '% (log r ' + s.outer_test.v5_correlation + '), a difference of ' + s.outer_test.delta + ' points. Reverse parity, on all live protocols: ' + s.reverse_parity.v4_error + '% against ' + s.reverse_parity.v5_error + '%.' })
     );
   }
   function modelPanel() {
@@ -687,13 +676,13 @@
     var droppedNames = Object.keys(terms).filter(function (k) { return !terms[k]; });
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
-      el('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
+      el('p', { class: 'sub', text: 'One function scores every row from the snapshot figures. No name is special-cased, no row hand-picked.' }),
       el('div', { class: 'formula' }, 'implied = round( ' + formulaParts.join(' x ') + ' )'),
-      el('p', { class: 'sub', text: 'The category multiple is fitted from the snapshot by ridge regression (log market cap on log TVL plus one dummy per category, over the ' + DATA.fit.live_peers + ' live-token protocols, λ=' + (sel && sel.lambda !== null && sel.lambda !== undefined ? sel.lambda : '—') + '). The size multiplier uses the fitted slope ' + DATA.fit.slope + ', so ten times the TVL is about three times the value: size_multiplier = (tvl_usd / $' + Math.round(DATA.fit.reference_tvl_usd / 1e6) + 'M) ^ (' + DATA.fit.slope + ' - 1). Multiples are capped at ' + m.multiple_cap + 'x and floored at ' + m.multiple_floor + 'x (one live prediction market sits at 400x). ' + (keptNames.length ? 'Kept: ' + keptNames.join(', ') + '. ' : '') + (droppedNames.length ? 'Dropped: ' + droppedNames.join(', ') + ' — kept only when a term improved both inner held-out rounds. ' : '') + 'Age is background only; wrapped, staked and bridged products are left out, by the same rule that drew the watchlist.' }),
-      el('p', { class: 'sub', text: 'Density is implied value per $1M of TVL. Peer odds rank a row against the live tokens in its own category by market-cap-to-TVL ratio (fewer than three live peers: against every live token). Token rate is different: the share of protocols in the row\u2019s category that record a token in this snapshot — a description, not a prediction. Best value ranks the same rows by scenario net per active hour: gross is the assumed slice of implied value (reward share × personal share), minus the plan\u2019s gas and forgone yield; the break-even share (total cost ÷ implied value) needs no assumption.' }),
+      el('p', { class: 'sub', text: 'The category multiple is fitted by ridge regression (log market cap on log TVL, one dummy per category, ' + DATA.fit.live_peers + ' live-token protocols, λ=' + (sel && sel.lambda !== null && sel.lambda !== undefined ? sel.lambda : '—') + '). The size multiplier uses the fitted slope ' + DATA.fit.slope + ': 10x the TVL is about 3x the value. Multiples are capped at ' + m.multiple_cap + 'x, floored at ' + m.multiple_floor + 'x (one live prediction market sits at 400x). ' + (keptNames.length ? 'Kept: ' + keptNames.join(', ') + '. ' : '') + (droppedNames.length ? 'Dropped: ' + droppedNames.join(', ') + ' — a term stays only if it improves both inner held-out rounds. ' : '') + 'Age is background only; wrapped, staked and bridged products are left out, by the same rule that drew the watchlist.' }),
+      el('p', { class: 'sub', text: 'Density is implied value per $1M of TVL. Peer odds rank a row against the live tokens in its own category by market-cap-to-TVL ratio (fewer than three live peers: against every live token). Token rate is different: the share of protocols in the row\u2019s category that record a token in this snapshot — a description, not a prediction. Best value ranks the same rows by scenario net per active hour: the assumed slice of implied value minus the plan\u2019s gas and forgone yield; the break-even share (total cost ÷ implied value) needs no assumption.' }),
       validationBlock(),
       selectionBlock(),
-      el('h3', { text: 'Calibration, from the live-token protocols in this snapshot' }),
+      el('h3', { text: 'Calibration, from the live-token protocols' }),
       calibTable(['Category', 'Live protocols', 'Median mcap / TVL', 'Multiple used'],
         calib.map(function (c) { return [[c.category, false], [String(c.live_n), true], [c.raw_median === null ? 'n/a' : c.raw_median.toFixed(2) + 'x', true], [c.used_multiple.toFixed(2) + 'x', true]]; }))
     );
@@ -706,7 +695,7 @@
     var v = farmVerdict(row);
     if (v === null) {
       return el('div', null,
-        el('p', { class: 'sub', text: 'Review only: this market is directional speculation or a cover purchase, not a deposit that earns farming points. No capital is costed for it — the plan below says what to check, not what to fund.' })
+        el('p', { class: 'sub', text: 'Review only: directional speculation or a cover purchase, not a deposit that earns farming points. No capital is costed — the plan below says what to check, not what to fund.' })
       );
     }
     var b = row.farm_budget;
@@ -735,7 +724,7 @@
     var range = peerLabel(row);
     var planLine = budget && !budget.review_only
       ? '$' + budget.capital_at_risk_usd + ' capital at risk · $' + budget.gas_usd + ' estimated gas · ' + budget.hold_days + ' days.'
-      : 'No capital is costed for this entry: it is review only.';
+      : 'No capital is costed: review only.';
     var stops = (budget && budget.stop_conditions) || [];
     var v = farmVerdict(row);
     return el('section', { class: 'detail-section start-here' },
@@ -786,12 +775,12 @@
         kv('Token rate in ' + (row.category || 'Other'), t === null ? 'n/a' : fmtTokenRate(row) + ' — ' + t[0] + ' of ' + t[1] + ' protocols in this category record a token'),
         kv('Implied value', fmtUsd(row.implied_value_usd), true)
       ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' An estimate, not a price, and not a prediction of a token launch.' })
+      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (recomputed === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' An estimate, not a price, and not a prediction of a launch.' })
     );
     var verdictSection = el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm verdict' }),
       verdictLines(row),
-      el('p', { class: 'sub', text: 'Token rate is a snapshot description, not a launch prediction. The scenario shares are stated assumptions, not forecasts.' })
+      el('p', { class: 'sub', text: 'Token rate is a snapshot description, not a launch prediction. Scenario shares are stated assumptions, not forecasts.' })
     );
     dialog.appendChild(el('div', { class: 'detail-cols' }, impliedSection, verdictSection));
     if (row.pricing) {
@@ -838,7 +827,7 @@
     shell.appendChild(state.tab === 'live' ? liveTable() : state.tab === 'value' ? valueTable() : boardTable());
     if (state.tab !== 'live') shell.appendChild(modelPanel());
     shell.appendChild(el('footer', { class: 'foot' },
-      el('p', { text: 'Source: ' + DATA.source + '. Snapshot date ' + DATA.as_of + '; the data is frozen. Implied value is this entry\u2019s own claim from the snapshot figures — not a price, not investment advice, and not a prediction of a token launch.' })
+      el('p', { text: 'Source: ' + DATA.source + ', snapshot ' + DATA.as_of + ', frozen. Implied value is this entry\u2019s own claim from the snapshot figures — not a price, not advice, and not a prediction of a launch.' })
     ));
     app.appendChild(shell);
     app.setAttribute('aria-busy', 'false');
