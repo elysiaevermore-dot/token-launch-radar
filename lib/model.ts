@@ -670,18 +670,65 @@ function firstTxGas(chain: string): number {
   return 1;
 }
 
-/** How many weekly sessions a hold covers: one qualifying action a week. */
-function weeksFor(hold: number): number {
-  return Math.max(1, Math.ceil(hold / 7));
+/**
+ * Every number a farm plan states, computed once. The steps print these figures and the
+ * budget adds them up, so a step can never quote a cost the budget does not carry. Each
+ * transaction is priced on the chain it runs on: the setup, the weekly actions and the
+ * exit on the protocol's first chain, the second position on the second chain it lists.
+ */
+export interface PlanCosts {
+  chain: string;
+  secondChain: string;
+  primary: number;
+  secondary: number;
+  hold: number;
+  weeks: number;
+  /** Capital the weekly action adds ($10 a week) where it is a deposit, else 0. */
+  topUps: number;
+  firstGas: number;
+  setupGas: number;
+  secondGas: number;
+  weeklyGas: number;
+  exitGas: number;
+  totalGas: number;
+}
+
+export function planCosts(p: SnapshotProtocol, age: number | null): PlanCosts {
+  const chain = chainOf(p);
+  // Only a curator's second position opens on another chain (secondVaultAction); every
+  // other category's second action runs where the first did.
+  const secondChain = isCurator(p) ? (p.chains.find((c) => c !== chain) ?? chain) : chain;
+  const primary = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const weeks = Math.max(1, Math.ceil(hold / 7));
+  const firstGas = firstTxGas(chain);
+  const setupGas = gasPerTx(chain);
+  const secondGas = gasPerTx(secondChain);
+  const weeklyGas = gasPerTx(chain);
+  // The exit unwinds both positions: one transaction on each chain the plan used.
+  const exitGas = gasPerTx(chain) + (secondChain === chain ? 0 : gasPerTx(secondChain));
+  return {
+    chain,
+    secondChain,
+    primary,
+    secondary: Math.max(10, Math.round(primary / 5)),
+    hold,
+    weeks,
+    topUps: weeklyAddsCapital(p) ? 10 * weeks : 0,
+    firstGas,
+    setupGas,
+    secondGas,
+    weeklyGas,
+    exitGas,
+    totalGas: firstGas + setupGas + secondGas + weeklyGas * weeks + exitGas,
+  };
 }
 
 /**
- * A protocol's farm budget in numbers, derived from the same cost schedule the farm steps
- * print, so the budget and the steps agree. Gas is the sum of the plan's transactions (first,
- * setup, second action, one a week, exit) on the protocol's first chain; the opportunity cost
- * is 5% a year on the capital at risk for the hold; break-even is gas plus opportunity cost.
- * Review-only rows cost nothing and risk no capital; their active minutes are the review
- * steps' own time.
+ * A protocol's farm budget in numbers: the sum of the plan's own costs (planCosts). Gas is
+ * every transaction the steps name; the opportunity cost is 5% a year on the capital at
+ * risk for the hold; break-even is gas plus opportunity cost. Review-only rows cost nothing
+ * and risk no capital; their active minutes are the review steps' own time.
  */
 export function farmBudget(p: SnapshotProtocol, age: number | null): FarmBudget {
   if (isReviewOnly(p)) {
@@ -700,28 +747,20 @@ export function farmBudget(p: SnapshotProtocol, age: number | null): FarmBudget 
     budget.stop_conditions = stopConditions(p, budget);
     return budget;
   }
-  const chain = chainOf(p);
-  const primary = capitalFor(p);
-  const secondary = Math.max(10, Math.round(primary / 5));
-  const capitalAtRisk = primary + secondary;
-  const hold = holdDaysFor(age);
-  const weeks = weeksFor(hold);
-  const gas =
-    firstTxGas(chain) +
-    gasPerTx(chain) +
-    Math.max(2, Math.round(primary / 25)) +
-    2 * weeks +
-    gasPerTx(chain);
-  const opportunity = Math.round(capitalAtRisk * 0.05 * (hold / 365) * 100) / 100;
+  const k = planCosts(p, age);
+  const capitalAtRisk = k.primary + k.secondary + k.topUps;
+  const opportunity = Math.round(capitalAtRisk * 0.05 * (k.hold / 365) * 100) / 100;
   const budget: FarmBudget = {
-    primary_capital_usd: primary,
-    secondary_capital_usd: secondary,
+    primary_capital_usd: k.primary,
+    secondary_capital_usd: k.secondary,
     capital_at_risk_usd: capitalAtRisk,
-    gas_usd: gas,
+    gas_usd: k.totalGas,
     opportunity_cost_usd: opportunity,
-    break_even_reward_usd: Math.round((gas + opportunity) * 100) / 100,
-    hold_days: hold,
-    active_minutes: 55 + 10 * weeks,
+    break_even_reward_usd: Math.round((k.totalGas + opportunity) * 100) / 100,
+    hold_days: k.hold,
+    // Verify 10, wallet 5, setup 15, second position 10, claim check 10, exit 10,
+    // and 10 minutes for each week's action.
+    active_minutes: 60 + 10 * k.weeks,
     review_only: false,
     stop_conditions: [],
   };
@@ -938,13 +977,6 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
-/** What one transaction costs on a chain: mainnet gas is an order above a rollup or Solana. */
-function gasFor(chain: string): string {
-  if (chain === 'Ethereum') return 'about $10 of gas';
-  if (chain === 'Bitcoin') return 'about $3 of network fees';
-  return 'about $1 of gas';
-}
-
 /** The category's one action, in the words a farmer can follow. */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
@@ -963,6 +995,12 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   if (c.includes('index')) return `Buy $${capital} of ${name}'s index token on ${chain} and hold it.`;
   if (c.includes('basis')) return `Deposit $${capital} into ${name}'s basis strategy on ${chain} and keep the position.`;
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+}
+
+/** A curator or allocator runs vaults, often one per chain, so its plan spreads across two. */
+function isCurator(p: SnapshotProtocol): boolean {
+  const c = (p.category ?? '').toLowerCase();
+  return c.includes('curator') || c.includes('allocator') || c.includes('risk');
 }
 
 /** A curator's second vault. A second chain is named only when the snapshot lists one:
@@ -985,7 +1023,7 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   if (c.includes('staking') || c.includes('restak')) return `Claim the staking rewards on ${name} and restake them instead of withdrawing.`;
   if (c.includes('perpetual') || c.includes('derivative')) return `Close the hedge on ${name} and open a fresh one half its size.`;
   if (c.includes('prediction')) return `Settle one market on ${name} and place a second position in a different market.`;
-  if (c.includes('curator') || c.includes('allocator') || c.includes('risk')) return secondVaultAction(p, small, chain);
+  if (isCurator(p)) return secondVaultAction(p, small, chain);
   if (c.includes('payment')) return `Send a second, smaller payment through ${name} to a different address.`;
   return `Use a second feature of ${name} on ${chain} — a swap, a borrow or a vote — so the wallet shows more than one action type.`;
 }
@@ -1034,11 +1072,9 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       },
     ];
   }
-  const capital = capitalFor(p);
-  const hold = holdDaysFor(age);
-  const gas = gasFor(chain);
-  const action = actionFor(p, capital, chain);
-  const second = secondActionFor(p, capital, chain);
+  const k = planCosts(p, age);
+  const fee = (usd: number, on: string) => `$${usd} of ${on === 'Bitcoin' ? 'network fees' : 'gas'} on ${on}`;
+  const two = k.secondChain !== k.chain;
   return [
     {
       text: `Find ${p.name}'s official app and docs and check the domain, the supported network and the rewards terms before funding anything: the snapshot alone proves neither that a campaign is running nor that a wallet qualifies.`,
@@ -1046,29 +1082,29 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '10 minutes',
     },
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
-      cost: 'under $3 of gas for the first transaction',
+      text: `Use a fresh wallet that holds only the funds you plan to farm, keep its seed phrase offline, and fund it on ${chain}${two ? ` and ${k.secondChain}` : ''}.`,
+      cost: `about ${fee(k.firstGas, chain)} for the first transaction`,
       time: '5 minutes',
     },
     {
-      text: action,
-      cost: `$${capital} of capital and ${gas}`,
+      text: actionFor(p, k.primary, chain),
+      cost: `$${k.primary} of capital and about ${fee(k.setupGas, chain)}`,
       time: '15 minutes to set up',
     },
     {
-      text: second,
-      cost: `about $${Math.max(2, Math.round(capital / 25))} of gas`,
+      text: secondActionFor(p, k.primary, chain),
+      cost: `about ${fee(k.secondGas, k.secondChain)}`,
       time: '10 minutes',
     },
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
-      cost: 'about $2 of gas a week',
+      text: weeklyActionFor(p, chain),
+      cost: `about ${fee(k.weeklyGas, chain)} a week for ${k.weeks} weeks: $${k.weeklyGas * k.weeks} in all`,
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
-      cost: `the $${capital} stays in the position`,
-      time: `${hold} days`,
+      text: `Hold the positions for at least ${k.hold} days so the activity is counted in more than one snapshot.`,
+      cost: `the $${k.primary + k.secondary + k.topUps} stays in the positions${k.topUps ? `, the weekly $10s included` : ''}`,
+      time: `${k.hold} days`,
     },
     {
       text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes; never pay anyone to claim for you.`,
@@ -1076,11 +1112,48 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '10 minutes',
     },
     {
-      text: `Write the wallet, the dates and every transaction in a farm log, and plan the exit first: unwind in the reverse order and leave gas for the last transaction.`,
-      cost: 'nothing but the log',
-      time: '5 minutes',
+      text: exitActionFor(p, k),
+      cost: `about $${k.exitGas} of gas to unwind${two ? ' on both chains' : ''}`,
+      time: '10 minutes',
     },
   ];
+}
+
+/** Whether weeklyActionFor deposits $10 (and so adds to the capital at risk) rather than
+ * swapping, compounding, restaking or bridging money that is already in play. */
+function weeklyAddsCapital(p: SnapshotProtocol): boolean {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return false;
+  if (c.includes('staking') || c.includes('restak') || c.includes('bridge')) return false;
+  return true;
+}
+
+/** The weekly qualifying action, in the category's own terms: repeat the kind of thing
+ * the plan set up, at a small size, so the wallet keeps a steady record of real use. */
+function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return `Each week, add $10 to the supply on ${name} or repay part of the borrow, one transaction on ${chain}.`;
+  if (c.includes('dex')) return `Each week, make one $10 swap through ${name} on ${chain}, in either direction.`;
+  if (c.includes('yield') || c.includes('leveraged farm')) return `Each week, compound or harvest the ${name} position on ${chain} instead of leaving rewards idle.`;
+  if (c.includes('staking') || c.includes('restak')) return `Each week, restake the rewards ${name} has paid on ${chain}.`;
+  if (isCurator(p)) return `Each week, top up the ${name} vault on ${chain} with $10.`;
+  if (c.includes('rwa') || c.includes('basis') || c.includes('stable')) return `Each week, add $10 to the ${name} position on ${chain} or claim its accrued yield.`;
+  if (c.includes('bridge')) return `Each week, bridge $10 through ${name} and spend it in a destination app.`;
+  return `Each week, make one small qualifying action on ${name} on ${chain}: a $10 deposit or a governance vote.`;
+}
+
+/** The exit, named for what the plan opened: reverse order, with gas kept back for it. */
+function exitActionFor(p: SnapshotProtocol, k: PlanCosts): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  const where = k.secondChain !== k.chain ? `on ${k.secondChain}, then on ${k.chain}` : `on ${k.chain}`;
+  let unwind = `withdraw from ${name} ${where}`;
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) unwind = `repay any open borrow on ${name} first, then withdraw the supply ${where}`;
+  else if (c.includes('dex')) unwind = `remove the ${name} liquidity ${where}`;
+  else if (c.includes('staking') || c.includes('restak')) unwind = `request the unstake on ${name} ${where} and allow for its unbonding wait`;
+  else if (isCurator(p)) unwind = `redeem the ${name} vault shares ${where}`;
+  return `Exit in reverse order: ${unwind}. Keep gas for the last transaction, and log the wallet, the dates and every transaction.`;
 }
 
 /** The live-token protocols, by market cap, for the dashboard's Live token view. */

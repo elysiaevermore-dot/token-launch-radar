@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 import {
   ALL_TERMS,
   buildRadar,
+  farmBudget,
   farmSteps,
+  planCosts,
   fitRidge,
   impliedValue,
   MODEL,
@@ -131,6 +133,32 @@ test('a single-chain curator is never sent to a chain it does not run on', () =>
 test('a multi-chain curator names its second chain', () => {
   const steps = farmSteps(protocol({ name: 'Wide Vaults', category: 'Risk Curators', chains: ['Ethereum', 'Base'] }), 400);
   assert.match(steps.map(stepText).join(' '), /second Wide Vaults vault on Base/);
+});
+
+test('the gas the steps quote adds up to the budget, priced on each step’s chain', () => {
+  const cases = [
+    protocol({ name: 'Main Lend', category: 'Lending', chains: ['Ethereum', 'Base'] }),
+    protocol({ name: 'Two Vaults', category: 'Risk Curators', chains: ['Base', 'Ethereum'] }),
+    protocol({ name: 'One Dex', category: 'Dexs', chains: ['Arbitrum'] }),
+  ];
+  for (const p of cases) {
+    const k = planCosts(p, 400);
+    const budget = farmBudget(p, 400);
+    const steps = farmSteps(p, 400);
+    assert.equal(budget.gas_usd, k.totalGas, p.name);
+    const quoted = [steps[1]!.cost, steps[2]!.cost, steps[3]!.cost].map((c) => Number(/\$(\d+) of (?:gas|network fees)/.exec(c)![1]));
+    const weekly = Number(/\$(\d+) in all/.exec(steps[4]!.cost)![1]);
+    const exit = Number(/\$(\d+) of gas to unwind/.exec(steps[7]!.cost)![1]);
+    assert.equal(quoted.reduce((a, b) => a + b, 0) + weekly + exit, budget.gas_usd, `${p.name}: ${steps.map((s) => s.cost).join(' | ')}`);
+    // The capital the hold step says stays in play is the budget's capital at risk, weekly deposits included.
+    assert.match(steps[5]!.cost, new RegExp(`^the \\$${budget.capital_at_risk_usd} stays`), p.name);
+  }
+  assert.equal(planCosts(cases[2]!, 400).topUps, 0, 'a weekly swap adds no capital');
+  assert.equal(planCosts(cases[0]!, 400).topUps, 10 * planCosts(cases[0]!, 400).weeks, 'a weekly supply top-up does');
+  // Only the curator opens a position on its second chain; the lender's second action stays on Ethereum.
+  assert.equal(planCosts(cases[0]!, 400).secondChain, 'Ethereum');
+  assert.equal(planCosts(cases[1]!, 400).secondChain, 'Ethereum');
+  assert.match(farmSteps(cases[1]!, 400)[3]!.cost, /on Ethereum/);
 });
 
 test('every step states a cost and a time', { skip }, () => {
