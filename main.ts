@@ -1,4 +1,4 @@
-// Token Radar, radar-4-ridge (Node 22, standard library only).
+// Token Radar v7, model radar-5-age-prior (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
 // every rankable pre-token protocol with the ridge model in lib/model.ts, writes the ranked
@@ -19,8 +19,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, fitRidge, parseSnapshot, type BoardRow, type BoardSelection } from './lib/model.ts';
-import { analyseSnapshot, extraScript, fitScript, selectModel } from './lib/analysis.ts';
+import { boardIssue, buildRadar, dataScript, fitRidge, parseSnapshot, stepText, type BoardRow, type BoardSelection } from './lib/model.ts';
+import { analyseSnapshot, extraScript, selectModel } from './lib/analysis.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -54,9 +54,9 @@ const selection = selectModel(snapshot);
 const boardSelection: BoardSelection | null =
   selection.lambda === null ? null : { ridge: fitRidge(snapshot, selection.lambda), terms: selection.terms };
 const { board, radar } = buildRadar(snapshot, undefined, boardSelection);
-// The second opinion, computed from the same snapshot and board and shipped
-// beside them: it never feeds back into a board value, a multiple or a rank.
-const analysis = analyseSnapshot(snapshot, board, selection);
+// The selection and its held-out check, shipped beside the board so the page can
+// print how the fit was chosen and how far it misses live tokens it never saw.
+const analysis = analyseSnapshot(snapshot, selection);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -75,6 +75,24 @@ function boardSound(board: BoardRow[]): string | null {
     const recomputed = Math.max(1, Math.round(row.tvl_usd * row.model.category_multiple * row.model.size_multiplier * row.model.growth_multiplier * row.model.maturity_multiplier * row.model.breadth_multiplier));
     if (recomputed !== row.implied_value_usd) return `${row.slug} recomputes to $${recomputed}, not the board's $${row.implied_value_usd}`;
     if (i > 0 && row.implied_value_usd >= board[i - 1]!.implied_value_usd) return `row ${i + 1} ties or outranks row ${i} on implied value`;
+    const planIssue = planMismatch(row);
+    if (planIssue !== null) return planIssue;
+  }
+  const ages = new Set(board.map((r) => r.model.maturity_multiplier));
+  if (ages.size < 2) return 'every row has the same maturity multiplier: age with no token is not reaching the valuation';
+  return null;
+}
+
+// The page draws each plan from farm_plan and the gate reads farm_steps: they must be
+// one plan in two shapes, step for step and word for word, or the screenshots would
+// show a plan board.json does not carry.
+function planMismatch(row: BoardRow): string | null {
+  if (row.farm_plan.length !== row.farm_steps.length) {
+    return `${row.slug} has ${row.farm_plan.length} plan steps for the page but ${row.farm_steps.length} in farm_steps`;
+  }
+  for (let s = 0; s < row.farm_plan.length; s++) {
+    if (stepText(row.farm_plan[s]!) !== row.farm_steps[s]) return `${row.slug} step ${s + 1} reads differently on the page and in board.json`;
+    if (!row.farm_plan[s]!.cost || !row.farm_plan[s]!.time) return `${row.slug} step ${s + 1} states no cost or no time`;
   }
   return null;
 }
@@ -87,7 +105,7 @@ if (sound !== null) {
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar) + fitScript(analysis.fit_report) + extraScript(analysis));
+writeFileSync(join(out, 'data.js'), dataScript(radar) + extraScript(analysis));
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
@@ -126,13 +144,17 @@ process.stdout.write(
     `token radar: strict gate passed: ${board.length} rows strictly decreasing, all ${snapshot.watchlist.length} watchlist slugs covered, page recompute matches\n`,
 );
 process.stdout.write(
-  `token radar: held-out check on ${analysis.validation.live_n} live peers: median error ${analysis.validation.median_abs_pct_error}% (log r ${analysis.validation.log_correlation}); peer odds cover ${Object.keys(analysis.odds).length} rows\n` +
-    `token radar: fit report: slope ${radar.fit.slope} on ${analysis.fit_report.peers} peers; ` +
-    analysis.fit_report.variants
-      .map((v) => `${v.name}: parity ${v.parity.median_abs_pct_error}% / ordered ${v.ordered.median_abs_pct_error}%`)
-      .join('; ') +
-    `\n`,
+  `token radar: held-out check on ${analysis.validation.live_n} live peers: median error ${analysis.validation.median_abs_pct_error}% (log r ${analysis.validation.log_correlation}); fitted slope ${radar.fit.slope}\n` +
+    `token radar: age with no token: ${ageSpread(board)}; every plan on the page matches board.json step for step\n`,
 );
+
+/** How widely the age prior spreads the board: its lowest and highest multiplier, and
+ * how many rows it holds below 0.8 (listed for less than about 18 months). */
+function ageSpread(rows: BoardRow[]): string {
+  const m = rows.map((r) => r.model.maturity_multiplier);
+  const young = m.filter((x) => x < 0.8).length;
+  return `multiplier ${Math.min(...m)} to ${Math.max(...m)}, ${young} of ${rows.length} rows below 0.8`;
+}
 process.stdout.write(
   `token radar: selection: ${selection.selected} (λ=${selection.lambda ?? '—'}, terms kept: ` +
     `${Object.entries(selection.terms)

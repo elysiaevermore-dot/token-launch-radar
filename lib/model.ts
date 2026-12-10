@@ -19,6 +19,11 @@
 // which is why the raw median is capped at 1.0 before shrinking and the used multiple at 0.60).
 // Growth, maturity and breadth keep the calibrated forms of the previous version: refitting them
 // on the same live peers did not improve held-out error in the probe, so they are not refitted.
+// Growth and breadth are kept or dropped by the nested selection in lib/analysis.ts. Maturity,
+// the time a protocol has run with no token, is a prior and is always applied: live peers have
+// traded a token for part of their age, so their held-out rounds cannot test it (NO_TOKEN_AGE_PRIOR).
+// A protocol listed three years ago keeps its full value; one listed last month carries a 0.6x
+// haircut, because a month of TVL with no token proves far less than three years of it.
 // Then:
 //
 //   size       = (tvl_usd / reference_tvl) ^ (slope - 1)   (slope fitted, reference the median live TVL)
@@ -91,7 +96,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4-ridge';
+export const MODEL_VERSION = 'radar-5-age-prior';
 
 /** Which of the three extra multipliers a fitted model keeps: a term is kept only when
  * including it improves both inner held-out rounds, and dropped (set to one) otherwise. */
@@ -197,11 +202,27 @@ export interface BoardRow {
     age_days: number | null;
   };
   farm_steps: string[];
+  /** The same plan as farm_steps, one object a step, for the page to lay out. */
+  farm_plan: FarmStep[];
   farm_budget: FarmBudget;
   pricing: Pricing;
 }
 
-/** The dashboard's compact view of one row, with farm plans generated in the page. */
+/** One protocol after scoring, before it is ranked: the rounded components the board
+ * carries, so a recompute from them reproduces `implied` exactly. */
+interface ScoredProtocol {
+  p: SnapshotProtocol;
+  multiple: number;
+  size: number;
+  implied: number;
+  growthPct: number;
+  growthMult: number;
+  maturityMult: number;
+  breadthMult: number;
+  age: number | null;
+}
+
+/** The dashboard's compact view of one row; its plan is the board's own farm_plan. */
 export interface RadarRow {
   rank: number;
   legacy_rank: number;
@@ -220,6 +241,7 @@ export interface RadarRow {
   growth_multiplier: number;
   maturity_multiplier: number;
   breadth_multiplier: number;
+  plan: FarmStep[];
   farm_budget: FarmBudget;
   pricing: Pricing;
 }
@@ -806,7 +828,7 @@ export function buildBoard(
     if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
   }
 
-  const scored = [...chosen.values()].map((p) => {
+  const scored = [...chosen.values()].map((p): ScoredProtocol => {
     const multiple = byCategory.get(p.category ?? 'Uncategorised') ?? globalMedian;
     const size = fit === null ? 1 : sizeMultiplier(p.tvl_usd, fit);
     const { growthPct, growthMult, maturityMult, breadthMult, age } = impliedValue(
@@ -828,9 +850,22 @@ export function buildBoard(
     return { p, multiple: multiple6, size: size4, implied, growthPct, growthMult: gm4, maturityMult: mm4, breadthMult: bm4, age };
   });
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
-    rank: i + 1,
-    legacy_rank: i + 1,
+  return scored.map((s, i) => boardRowOf(s, i + 1, snapshot, fit));
+}
+
+/** One scored protocol as a board row. The plan is derived once: farm_steps is the
+ * gate's string form of farm_plan, so the page (which reads farm_plan) and board.json
+ * always carry the same words. */
+function boardRowOf(
+  s: ScoredProtocol,
+  rank: number,
+  snapshot: Snapshot,
+  fit: FittedSize | null,
+): BoardRow {
+  const plan = farmSteps(s.p, s.age);
+  return {
+    rank,
+    legacy_rank: rank,
     slug: s.p.slug,
     name: s.p.name,
     category: s.p.category,
@@ -853,10 +888,11 @@ export function buildBoard(
       breadth_multiplier: s.breadthMult,
       age_days: s.age,
     },
-    farm_steps: farmSteps(s.p, s.age).map(stepText),
+    farm_steps: plan.map(stepText),
+    farm_plan: plan,
     farm_budget: farmBudget(s.p, s.age),
     pricing: pricingFor(s.p, snapshot, fit, s.multiple, s.size, s.growthMult, s.maturityMult, s.breadthMult, s.implied),
-  }));
+  };
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
@@ -929,6 +965,15 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
+/** A curator's second vault. A second chain is named only when the snapshot lists one:
+ * a single-chain curator is told to diversify by asset on the chain it runs on, never
+ * sent to a chain its record does not carry. */
+function secondVaultAction(p: SnapshotProtocol, small: number, chain: string): string {
+  const other = p.chains.find((c) => c !== chain);
+  if (other !== undefined) return `Deposit $${small} into a second ${p.name} vault on ${other} and keep both shares.`;
+  return `Deposit $${small} into a second ${p.name} vault on ${chain} that holds a different asset, and keep both shares.`;
+}
+
 /** A second qualifying action, different in kind from the first, by category. */
 function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
@@ -940,7 +985,7 @@ function secondActionFor(p: SnapshotProtocol, capital: number, chain: string): s
   if (c.includes('staking') || c.includes('restak')) return `Claim the staking rewards on ${name} and restake them instead of withdrawing.`;
   if (c.includes('perpetual') || c.includes('derivative')) return `Close the hedge on ${name} and open a fresh one half its size.`;
   if (c.includes('prediction')) return `Settle one market on ${name} and place a second position in a different market.`;
-  if (c.includes('curator') || c.includes('allocator') || c.includes('risk')) return `Deposit $${small} into a second ${name} vault on a different chain and keep both shares.`;
+  if (c.includes('curator') || c.includes('allocator') || c.includes('risk')) return secondVaultAction(p, small, chain);
   if (c.includes('payment')) return `Send a second, smaller payment through ${name} to a different address.`;
   return `Use a second feature of ${name} on ${chain} — a swap, a borrow or a vote — so the wallet shows more than one action type.`;
 }
@@ -1077,6 +1122,7 @@ export function radarRow(row: BoardRow): RadarRow {
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     breadth_multiplier: row.model.breadth_multiplier,
+    plan: row.farm_plan,
     farm_budget: row.farm_budget,
     pricing: row.pricing,
   };

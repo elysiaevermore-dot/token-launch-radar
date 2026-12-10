@@ -1,56 +1,32 @@
-// The token radar's second opinion: a held-out check of the fitted valuation, the odds
-// each row's implied value beats its category's live peers, and the counts the
-// dashboard's integrity strip prints. Everything here is diagnostic: it reads the
-// snapshot and the board the model already scored, and it never feeds back into a
-// board value, a multiple or a rank. The dashboard shows it; the board does not
-// depend on it.
+// The token radar's model selection and its honesty check. selectModel() chooses the
+// fit before any board exists; heldOutValidation() then says how well that choice
+// predicts live tokens it never saw. Both read only the snapshot's live tokens, and
+// the dashboard prints what they find, error and all.
 //
-// Held-out check, two splits: the live-token protocols (market cap above zero, TVL above
-// zero) are split twice. First by slug parity — even positions fit, odd positions are
-// predicted — the same split the previous version reported, so the two versions compare.
-// Second by size — the smallest protocols fit, the largest 34 are predicted — the hard
-// test, because the size effect matters most where the held-out protocols are largest.
-// On each split the fitted procedure (log-log slope and size-adjusted category multiples
-// from the fit half alone) predicts each held-out protocol's market cap from its TVL and
-// its other multipliers. Two numbers report each result: the median absolute percentage
-// error, and the Pearson correlation between predicted and actual market caps on a log10
-// scale — log, because market caps span orders of magnitude and a linear correlation
-// would be set by the two largest protocols alone. The fit report also runs the same two
-// splits for the previous version's fixed factors and for the size-plus-sector fit alone,
-// so the dashboard can show what the fitting actually bought and on which split.
+// The live tokens (market cap and TVL above zero) are split twice. selectModel() holds
+// the largest 34 out of every choice and lets the rest pick the ridge penalty and the
+// tested terms on two parity rounds; the 34 then score the choice once, at the end.
+// heldOutValidation() fits on even slugs and predicts odd ones. Each result is a median
+// absolute percentage error and a Pearson correlation of log10 market caps: log, because
+// caps span orders of magnitude and a linear correlation would follow the two largest.
 //
-// Peer odds: for one board row, the share of live-token protocols in its own
-// category whose market-cap-to-TVL ratio sits below the row's implied ratio
-// (its implied value divided by its TVL). A row at 0.80 beats four in five of
-// its live peers on the multiple the market actually pays. A category with
-// fewer than three live peers is too thin a distribution to rank against, so
-// such a row is ranked against every live token instead; the peer count the
-// odds rest on travels with the odds.
+// Nothing here feeds back into a board value except the selection itself: which ridge
+// penalty and which tested terms the board is built with. Age with no token is a prior
+// and is never put to the vote (NO_TOKEN_AGE_PRIOR).
 
 import { createHash } from 'node:crypto';
 import {
   ALL_TERMS,
-  calibrate,
   calibrateFitted,
   fitRidge,
   fitSize,
   impliedValue,
   MODEL,
   sizeMultiplier,
-  type BoardRow,
   type Snapshot,
   type SnapshotProtocol,
   type Terms,
 } from './model.ts';
-
-/** One live-token protocol, reduced to the ratio the calibration is built on. */
-export interface LivePeer {
-  slug: string;
-  category: string;
-  ratio: number;
-  mcap_usd: number;
-  tvl_usd: number;
-}
 
 /** The held-out check's headline numbers. */
 export interface HeldOutCheck {
@@ -69,10 +45,7 @@ export interface RadarAnalysis {
   total_protocols: number;
   live_peer_count: number;
   validation: HeldOutCheck;
-  fit_report: FitReport;
   selection: ModelSelection;
-  odds: Record<string, number>;
-  odds_peers: Record<string, number>;
 }
 
 /** The median of a list, or NaN when it is empty. */
@@ -101,23 +74,6 @@ function pearson(xs: number[], ys: number[]): number {
   }
   if (sxx <= 0 || syy <= 0) return 0;
   return sxy / Math.sqrt(sxx * syy);
-}
-
-/** Every live-token protocol in the snapshot, sorted by slug for a stable split. */
-export function livePeers(snapshot: Snapshot): LivePeer[] {
-  const peers: LivePeer[] = [];
-  for (const p of snapshot.protocols) {
-    if (p.mcap_usd === null || p.mcap_usd <= 0 || p.tvl_usd <= 0) continue;
-    peers.push({
-      slug: p.slug,
-      category: p.category ?? 'Uncategorised',
-      ratio: p.mcap_usd / p.tvl_usd,
-      mcap_usd: p.mcap_usd,
-      tvl_usd: p.tvl_usd,
-    });
-  }
-  peers.sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  return peers;
 }
 
 /**
@@ -170,125 +126,6 @@ export interface SplitResult {
   log_correlation: number;
 }
 
-/** One variant's two splits. */
-export interface FitVariant {
-  name: string;
-  parity: SplitResult;
-  ordered: SplitResult;
-}
-
-/** The fit report: every variant on both splits, so the dashboard shows what fitting bought. */
-export interface FitReport {
-  selected: string;
-  peers: number;
-  ordered_holdout: number;
-  variants: FitVariant[];
-}
-
-/** Predict one held-out protocol's market cap under one variant, from the fit half's fit. */
-function predictForVariant(
-  p: SnapshotProtocol,
-  asOf: string,
-  variant: 'fixed' | 'size' | 'full',
-  fitSnapshot: Snapshot,
-): number {
-  if (variant === 'fixed') {
-    const { globalMedian, table } = calibrate(fitSnapshot);
-    const multiples = new Map(table.map((c) => [c.category, c.used_multiple]));
-    const multiple = multiples.get(p.category ?? 'Uncategorised') ?? globalMedian;
-    return Math.max(1, p.tvl_usd * multiple);
-  }
-  const fitSizeResult = fitSize(fitSnapshot);
-  const { globalMedian, table } = calibrateFitted(fitSnapshot, fitSizeResult);
-  const multiples = new Map(table.map((c) => [c.category, c.used_multiple]));
-  const multiple = multiples.get(p.category ?? 'Uncategorised') ?? globalMedian;
-  const size = sizeMultiplier(p.tvl_usd, fitSizeResult);
-  if (variant === 'size') return Math.max(1, p.tvl_usd * multiple * size);
-  const { implied } = impliedValue(p, asOf, multiple, MODEL, size);
-  return implied;
-}
-
-/** Run one variant on one split and score it. */
-function runSplit(
-  live: SnapshotProtocol[],
-  fitHalf: SnapshotProtocol[],
-  heldOut: SnapshotProtocol[],
-  snapshot: Snapshot,
-  variant: 'fixed' | 'size' | 'full',
-): SplitResult {
-  const fitSnapshot: Snapshot = { ...snapshot, protocols: fitHalf };
-  const errors: number[] = [];
-  const logPredicted: number[] = [];
-  const logActual: number[] = [];
-  for (const p of heldOut) {
-    const predicted = predictForVariant(p, snapshot.as_of, variant, fitSnapshot);
-    const actual = p.mcap_usd!;
-    errors.push(Math.abs(predicted - actual) / actual);
-    logPredicted.push(Math.log10(predicted));
-    logActual.push(Math.log10(actual));
-  }
-  return {
-    fit_n: fitHalf.length,
-    eval_n: heldOut.length,
-    median_abs_pct_error: Math.round(medianOf(errors) * 1000) / 10,
-    log_correlation: Math.round(pearson(logPredicted, logActual) * 100) / 100,
-  };
-}
-
-/**
- * The fit report: three variants — the previous version's fixed factors, the size-plus-sector
- * fit alone, and the submitted model of the previous version — each run on both splits,
- * plus the selected model of this version on the same two splits. The parity split sorts
- * by slug and takes even positions to fit; the ordered split sorts by TVL and fits the
- * smallest protocols, holding out the largest 34.
- */
-export function fitReport(snapshot: Snapshot, selection: ModelSelection): FitReport {
-  const live = snapshot.protocols
-    .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
-    .slice()
-    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  const parityFit: SnapshotProtocol[] = [];
-  const parityHeld: SnapshotProtocol[] = [];
-  live.forEach((p, i) => {
-    if (i % 2 === 0) parityFit.push(p);
-    else parityHeld.push(p);
-  });
-  const byTvl = live.slice().sort((a, b) => a.tvl_usd - b.tvl_usd || (a.slug < b.slug ? -1 : 1));
-  const orderedHoldout = 34;
-  const orderedFit = byTvl.slice(0, byTvl.length - orderedHoldout);
-  const orderedHeld = byTvl.slice(byTvl.length - orderedHoldout);
-  const variants: FitVariant[] = (
-    [
-      ['v3 fixed factors', 'fixed'],
-      ['Fitted size + sector', 'size'],
-      ['Fitted size, sector, growth, age + breadth', 'full'],
-    ] as const
-  ).map(([name, variant]) => ({
-    name,
-    parity: runSplit(live, parityFit, parityHeld, snapshot, variant),
-    ordered: runSplit(live, orderedFit, orderedHeld, snapshot, variant),
-  }));
-  const selectedProc: Procedure =
-    selection.lambda === null ? { kind: 'ols' } : { kind: 'ridge', lambda: selection.lambda };
-  const selectedName = `Selected: ${selection.selected}, terms kept: ${Object.entries(selection.terms).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none'}`;
-  const runSelected = (fitHalf: SnapshotProtocol[], heldOut: SnapshotProtocol[]): SplitResult => {
-    const fitted = fitProcedure(selectedProc, { ...snapshot, protocols: fitHalf });
-    const { error, correlation } = scoreProcedure(fitted, heldOut, snapshot.as_of, selection.terms, null);
-    return { fit_n: fitHalf.length, eval_n: heldOut.length, median_abs_pct_error: error, log_correlation: correlation };
-  };
-  variants.push({
-    name: selectedName,
-    parity: runSelected(parityFit, parityHeld),
-    ordered: runSelected(orderedFit, orderedHeld),
-  });
-  return {
-    selected: selectedName,
-    peers: live.length,
-    ordered_holdout: orderedHoldout,
-    variants,
-  };
-}
-
 /** One candidate's two inner rounds, and the two numbers the selection reads off them. */
 export interface SelectionCandidate {
   name: string;
@@ -298,13 +135,28 @@ export interface SelectionCandidate {
   worst_error: number;
 }
 
-/** One term's keep-or-drop verdict, from the two inner rounds with and without it. */
+/** One term's keep-or-drop verdict, from the two inner rounds with and without it.
+ * `rule` says how the verdict was reached: 'tested' terms are kept only when they
+ * improve both inner rounds; a 'prior' term is kept by design and its rounds are
+ * shown for the record only (see NO_TOKEN_AGE_PRIOR). */
 export interface TermSelection {
   term: string;
   with_error: [number, number];
   without_error: [number, number];
   kept: boolean;
+  rule: 'tested' | 'prior';
 }
+
+/**
+ * Why the age term is a prior and not a tested term. For a pre-token row, age_days
+ * is how long the protocol has run with no token: the longer a protocol holds its
+ * TVL without one, the more of its value is proven rather than promised. The live
+ * peers cannot test that claim, because their age counts the months they have
+ * traded a token too, so a held-out round on them says nothing about time without
+ * one. The term therefore never enters the keep-or-drop vote; it is applied to every
+ * board row in the same fixed form, and the inner rounds are still printed beside it.
+ */
+export const NO_TOKEN_AGE_PRIOR = 'maturity' as const;
 
 /** One noise control: a term that must fail, because it carries no signal. */
 export interface NoiseControl {
@@ -485,12 +337,14 @@ export function selectModel(snapshot: Snapshot): ModelSelection {
       const fitted = fitProcedure(selectedProc, innerSnapshot(fitSet));
       return scoreProcedure(fitted, evalSet, snapshot.as_of, without, null).error;
     });
-    const kept = withRounds[0]! < withoutRounds[0]! && withRounds[1]! < withoutRounds[1]!;
+    const prior = term === NO_TOKEN_AGE_PRIOR;
+    const improvesBoth = withRounds[0]! < withoutRounds[0]! && withRounds[1]! < withoutRounds[1]!;
     return {
       term,
       with_error: [withRounds[0]!, withRounds[1]!],
       without_error: [withoutRounds[0]!, withoutRounds[1]!],
-      kept,
+      kept: prior || improvesBoth,
+      rule: prior ? 'prior' : 'tested',
     };
   });
   const terms: Terms = {
@@ -550,65 +404,21 @@ export function selectModel(snapshot: Snapshot): ModelSelection {
   };
 }
 
-/**
- * Each board row's odds against its live peers: the share of the live-token
- * protocols in the row's category whose market-cap-to-TVL ratio sits below
- * the row's implied ratio. Categories with fewer than three live peers fall
- * back to the global peer set, and the peer count is reported per row.
- */
-export function peerOdds(
-  snapshot: Snapshot,
-  board: BoardRow[],
-): { odds: Record<string, number>; odds_peers: Record<string, number> } {
-  const peers = livePeers(snapshot);
-  const byCategory = new Map<string, number[]>();
-  const global: number[] = [];
-  for (const peer of peers) {
-    global.push(peer.ratio);
-    const list = byCategory.get(peer.category) ?? [];
-    list.push(peer.ratio);
-    byCategory.set(peer.category, list);
-  }
-  global.sort((a, b) => a - b);
-  for (const list of byCategory.values()) list.sort((a, b) => a - b);
-  const odds: Record<string, number> = {};
-  const oddsPeers: Record<string, number> = {};
-  for (const row of board) {
-    const ratios = byCategory.get(row.category ?? 'Uncategorised') ?? [];
-    const pool = ratios.length >= 3 ? ratios : global;
-    const rowRatio = row.implied_value_usd / row.tvl_usd;
-    let below = 0;
-    for (const r of pool) if (r < rowRatio) below++;
-    odds[row.slug] = Math.round((below / pool.length) * 1000) / 1000;
-    oddsPeers[row.slug] = pool.length;
-  }
-  return { odds, odds_peers: oddsPeers };
-}
-
-/** The whole second opinion, from the snapshot, the board it already scored and the selection that chose its model. */
-export function analyseSnapshot(snapshot: Snapshot, board: BoardRow[], selection: ModelSelection): RadarAnalysis {
+/** What the dashboard's model notes print: the selection that chose the fit, and the
+ * held-out check of that same fit on live tokens split by slug. */
+export function analyseSnapshot(snapshot: Snapshot, selection: ModelSelection): RadarAnalysis {
   const proc: Procedure = selection.lambda === null ? { kind: 'ols' } : { kind: 'ridge', lambda: selection.lambda };
   const validation = heldOutValidation(snapshot, proc, selection.terms);
-  const fit_report = fitReport(snapshot, selection);
-  const { odds, odds_peers } = peerOdds(snapshot, board);
   return {
-    version: 'analysis-3',
+    version: 'analysis-4',
     total_protocols: snapshot.protocols.length,
     live_peer_count: validation.live_n,
     validation,
-    fit_report,
     selection,
-    odds,
-    odds_peers,
   };
 }
 
 /** The analysis as one script line, appended to data.js beside window.RADAR. */
 export function extraScript(analysis: RadarAnalysis): string {
   return `window.RADAR_EXTRA=${JSON.stringify(analysis)};\n`;
-}
-
-/** The fit report as one script line, so the dashboard can print the variant table. */
-export function fitScript(report: FitReport): string {
-  return `window.RADAR_FIT=${JSON.stringify(report)};\n`;
 }
