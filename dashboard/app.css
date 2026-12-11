@@ -1,4 +1,4 @@
-/* Token Radar v7. One dark palette: a green-black ground, mint for value, amber for
+/* Token Radar v8. One dark palette: a green-black ground, mint for value, amber for
    what a reader should weigh twice. Two type families, an 8px spacing step. */
 :root {
   --ground: #0a110f;
@@ -28,23 +28,29 @@ button, input, select { font: inherit; color: inherit; }
 .skip:focus { left: 16px; top: 16px; z-index: 30; padding: 8px 16px; background: var(--raised); }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.shell { max-width: 1360px; margin: 0 auto; padding: 20px 32px 32px; display: grid; gap: 16px; }
+.shell { max-width: 1360px; margin: 0 auto; padding: 14px 32px 32px; display: grid; gap: 12px; }
 .top { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 10px; font: 600 13px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .mark { width: 10px; height: 10px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 10px var(--mint); }
 .meta { color: var(--soft); font-size: 13px; }
 
-.lede { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 32px; align-items: start; }
-.lede p { color: var(--soft); margin-top: 8px; max-width: 78ch; }
-.lede p b { color: var(--ink); font-weight: 600; }
-.basis { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--mint-deep); border-radius: 10px; background: var(--inset); font-size: 14px; color: var(--soft); }
-.basis b { color: var(--mint); font-weight: 600; }
-.facts { margin: 0; display: grid; gap: 6px; padding-left: 24px; border-left: 1px solid var(--line); }
-.facts div { display: flex; justify-content: space-between; gap: 12px; }
-.facts dt { color: var(--soft); font-size: 13px; }
-.facts dd { margin: 0; font-size: 14px; }
+.evidence { display: grid; gap: 10px; }
+.evidence h1 { font-size: 21px; max-width: 120ch; }
+.ev-grid { display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.ev-card { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); display: grid; gap: 4px; align-content: start; }
+.ev-card h3 { font-size: 13px; color: var(--soft); font-weight: 600; margin-bottom: 2px; }
+.ev-card .kv { font-size: 13px; }
+.ev-table th, .ev-table td { padding: 2px 10px 2px 0; border-top: 0; font-size: 12.5px; white-space: nowrap; }
+.ev-table td small { display: inline; color: var(--soft); font-size: 11px; }
+.ev-table .control td { color: var(--soft); border-top: 1px dashed var(--line); }
+.pass { color: var(--mint); }
+.warn { color: var(--amber); }
+.fail, .bad b { color: var(--coral); }
+.ok b { color: var(--mint); }
+.soft { color: var(--soft); }
+.good b { color: var(--mint) !important; }
 
-.controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 .field { display: grid; gap: 4px; font-size: 12px; color: var(--soft); }
 .field input, .field select { min-height: 36px; min-width: 180px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font-size: 14px; }
 .field input { min-width: 230px; }
@@ -61,7 +67,7 @@ button, input, select { font: inherit; color: inherit; }
 .panel { background: var(--raised); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 caption { padding: 8px 14px; text-align: left; color: var(--soft); font-size: 13px; }
-th, td { padding: 9px 14px; border-top: 1px solid var(--line); text-align: left; }
+th, td { padding: 7px 12px; border-top: 1px solid var(--line); text-align: left; }
 th { font-size: 12px; font-weight: 500; color: var(--soft); white-space: nowrap; }
 th button { border: 0; background: none; padding: 0; color: inherit; cursor: pointer; }
 th button:hover { color: var(--ink); }
@@ -116,7 +122,6 @@ footer { color: var(--soft); font-size: 12px; }
 .export { min-height: 34px; padding: 0 14px; border: 1px solid var(--mint-deep); border-radius: 8px; background: none; color: var(--mint); cursor: pointer; }
 
 @media (max-width: 900px) {
-  .lede, .dgrid, .cols { grid-template-columns: 1fr; }
-  .facts { border-left: 0; padding-left: 0; }
+  .ev-grid, .dgrid, .cols { grid-template-columns: 1fr; }
   .shell { padding: 16px; }
 }
