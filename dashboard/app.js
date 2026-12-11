@@ -147,9 +147,6 @@
 
   function evidence() {
     var m = EV.models[0], alone = EV.models[1], v7 = EV.models[2], L = EV.ledger;
-    var funded = DATA.rows.filter(function (r) { return !r.farm_budget.review_only; });
-    var worth = funded.filter(function (r) { return r.farm_budget.verdict === 'worth doing'; }).length;
-    var passed = EV.factors.filter(function (f) { return f.passed; }).map(function (f) { return NAMES[f.factor]; });
     var factorRows = EV.factors.map(function (f) {
       var c = f.cv[1];
       return h('tr', null,
@@ -165,7 +162,7 @@
     var shown = L.buckets.filter(function (b) { return b.label.indexOf('left off') < 0; }).map(function (b) { return b.n + ' ' + b.label; });
     shown.push(excluded.reduce(function (s, b) { return s + b.n; }, 0) + ' no token, left off by the watchlist rule');
     return h('section', { cls: 'evidence', 'aria-label': 'Evidence' },
-      h('h1', { text: (passed.length ? passed.join(' and ') + (passed.length === 1 ? ' is the only factor that passed' : ' passed') : 'No factor passed') + ' the held-out test. ' + DATA.board_size + ' pre-token protocols ranked, typical miss ' + m.typical_miss + '×; ' + worth + ' of ' + funded.length + ' farm plans beat T-bills at their size.' }),
+      h('h1', { text: DATA.board_size + ' pre-token protocols ranked by TVL, 7-day growth and age with no token — every factor tested on ' + EV.live_n + ' live tokens the fit never saw, and each farm plan priced against T-bills.' }),
       h('div', { cls: 'ev-grid' },
         h('div', { cls: 'ev-card' },
           h('h3', { text: 'Factor tests on ' + EV.live_n + ' live tokens the fit never saw' }),
